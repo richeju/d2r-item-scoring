@@ -6,16 +6,11 @@ const {pathToFileURL} = require('node:url');
 const {chromium, webkit} = require('playwright');
 
 // Exercise the complete image path without publishing a browser screenshot.
-async function howltuskImage(page) {
-  const data = await page.evaluate(() => {
-    const lines = [
-      '+2 TO THROWING MASTERY', 'HIT CAUSES MONSTER TO FLEE +25%', 'KNOCKBACK',
-      '+80% ENHANCED DEFENSE', '+5 TO DEXTERITY', 'MAGIC DAMAGE REDUCED BY 2',
-      '+35% DAMAGE TAKEN GOES TO MANA'
-    ];
+async function bonusImage(page, lines) {
+  const data = await page.evaluate(lines => {
     const canvas = document.createElement('canvas');
     canvas.width = 900;
-    canvas.height = 420;
+    canvas.height = lines.length*52+56;
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#111';
     ctx.fillRect(0,0,canvas.width,canvas.height);
@@ -24,8 +19,8 @@ async function howltuskImage(page) {
     ctx.textAlign = 'center';
     lines.forEach((s,i) => ctx.fillText(s,450,54+i*52));
     return canvas.toDataURL('image/png').split(',')[1];
-  });
-  return {name:'seven-affixes.png', mimeType:'image/png', buffer:Buffer.from(data,'base64')};
+  }, lines);
+  return {name:'bonuses.png', mimeType:'image/png', buffer:Buffer.from(data,'base64')};
 }
 
 async function check(browserType) {
@@ -93,7 +88,11 @@ async function check(browserType) {
     assert.equal(await score(), '—');
     assert.equal(await page.locator('#ocrView canvas').count(), 0);
 
-    await page.setInputFiles('#screenshot', await howltuskImage(page));
+    await page.setInputFiles('#screenshot', await bonusImage(page, [
+      '+2 TO THROWING MASTERY', 'HIT CAUSES MONSTER TO FLEE +25%', 'KNOCKBACK',
+      '+80% ENHANCED DEFENSE', '+5 TO DEXTERITY', 'MAGIC DAMAGE REDUCED BY 2',
+      '+35% DAMAGE TAKEN GOES TO MANA'
+    ]));
     await waitForReading();
     assert.equal(await score(), '204 pts');
     assert.match(await page.innerText('#status'), /7 effets reconnus, dont 4 hors barème/);
@@ -135,6 +134,38 @@ async function check(browserType) {
     await page.click('#resetBtn');
     assert.equal(await page.isVisible('#unweighted'),false);
     assert.equal(await page.locator('#reviewLines button').count(),0);
+
+    // The local capture exercises the legacy pixel font. The generated
+    // image keeps the regression test runnable without the original PNG.
+    const axe = [
+      '+50 TO ATTACK RATING AGAINST UNDEAD', '175% DAMAGE TO UNDEAD',
+      '3% LIFE STOLEN PER HIT', '3% MANA STOLEN PER HIT', 'DAMAGE REDUCED BY 7',
+      'MAGIC DAMAGE REDUCED BY 2', '+61% ENHANCED DAMAGE', 'ADDS 3-14 COLD DAMAGE',
+      'ADDS 1-8 LIGHTNING DAMAGE', 'ADDS 1-4 FIRE DAMAGE', '+32 TO ATTACK RATING',
+      'KNOCKBACK', 'SOCKETED (3)'
+    ];
+    await page.selectOption('#archetype','melee');
+    await page.setInputFiles('#screenshot', process.env.D2R_BONE_REND || await bonusImage(page,axe));
+    await waitForReading();
+    const reading = await editor.inputValue();
+    assert.equal(await score(), '712 pts', reading);
+    assert.equal(await page.locator('#detailsTable tbody tr').count(),7);
+    assert.equal(await page.locator('#otherEffects li').count(),5);
+    assert.match(await page.innerText('#status'),/13 effets reconnus/);
+    assert.match(await page.innerText('#scoreNotes'),/\+50 contre les morts-vivants.*\+32/);
+    assert.equal(await page.isVisible('#review'),false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),340);
+    if (process.env.D2R_BONE_REND) assert.deepEqual(reading.toUpperCase().split('\n'), axe);
+    await page.selectOption('#archetype','caster');
+    assert.equal(await score(),'62 pts');
+    assert.equal(await editor.inputValue(),reading);
+    await editor.fill(reading.replace('+61%', '+81%'));
+    await page.selectOption('#archetype','melee');
+    assert.equal(await score(),'872 pts');
+    await page.click('#resetBtn');
+    assert.equal(await score(),'—');
+    assert.equal(await page.innerText('#status'),'');
+    assert.equal(await page.isVisible('#scoreNotes'),false);
     assert.deepEqual(errors, []);
     console.log(browserType.name(), 'OK');
   } finally {

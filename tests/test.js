@@ -608,3 +608,111 @@ test('only a genuine skill level can provide Throwing Mastery points', () => {
   assert.equal(b.contributions[0].label,'Maîtrise du lancer');
   assert.ok(b.notes.some(line=>line.includes('première')));
 });
+
+test('Bone Rend counts seven bonuses and explains all thirteen lines', () => {
+  const raw = [
+    '+50 Te ATTACK RATING AGAINST UNDEAD', '175% DAMAGE Te UNDEAD',
+    '3% LIFE ST@LEM PER HIT', '3% Manas STOLEN PER HIT', 'Damace REDUCED sy 7',
+    'Macc Damace Rebpucep sy 2', '+61% ENHANCED Dama GE', 'ADDS 3-14 CæLD DAMAGE',
+    'Apos 1-8 LIGHTNING DAMAGE', 'Abbs 1-4 FIRE DAMAGE', '+32 Te ATTACK RATING',
+    'EN@CK5ACK', 'SecreTeb (3)'
+  ].join('\n');
+  const a = scoreItem(raw);
+  assert.deepEqual(Object.fromEntries(a.contributions.map(row => [row.key,row.value])),
+    {leech:3, dr:7, ed:61, ar:50, cold_dmg:3, fire_dmg:1, lightning_dmg:1});
+  assert.equal(a.score,712);
+  assert.equal(scoreItem(raw,'caster').score,62);
+  assert.equal(a.scoredLines,7);
+  assert.equal(a.effectCount,13);
+  assert.deepEqual(a.extraRatings,['+32']);
+  assert.match(a.notes[0],/\+50 contre les morts-vivants.*\+32/);
+  assert.deepEqual(a.unweighted, [
+    'Recul de la cible', 'Vol de mana (3%)', 'Réduction des dégâts magiques (2)',
+    'Dégâts contre les morts-vivants (175 %)', 'Châsses (3)'
+  ]);
+  assert.equal(scoreItem(a.normalized).score,712);
+});
+
+test('attack ratings retain their order, target and unit, excluding penalties and variable rolls', () => {
+  const general = scoreItem('+32 to Attack Rating\n+50 to Attack Rating against Undead');
+  assert.equal(general.stats.ar,32);
+  assert.deepEqual(general.extraRatings,['+50 contre les morts-vivants']);
+  assert.equal(general.effectCount,2);
+  assert.equal(general.score,64);
+  assert.match(general.notes[0],/première.*\+32.*\+50 contre les morts-vivants/);
+  const multiple = scoreItem('+25 au score d’attaque contre les démons\n' +
+    '-6 to Attack Rating\n+10-20 to Attack Rating\n5% Bonus to Attack Rating');
+  assert.equal(multiple.stats.ar,25);
+  assert.deepEqual(multiple.extraRatings,['+5 %']);
+  assert.deepEqual(multiple.variable,['+10-20']);
+  assert.equal(multiple.effectCount,2);
+  assert.equal(scoreItem('+20 to Attack Rating\nAttack Rating').effectCount,1);
+});
+
+test('conditional damage and socket counts remain outside physical and enhanced damage', () => {
+  const a = scoreItem([
+    '150 % de dégâts contre les morts-vivants', '+65% de dégâts contre les démons',
+    'Sertie (2)', '+88% Enhanced Damage', '8% Mana Stolen per Hit'
+  ].join('\n'));
+  assert.equal(a.score,704);
+  assert.equal(a.stats.dmg,0);
+  assert.equal(a.stats.mana,0);
+  assert.equal(a.effectCount,5);
+  assert.deepEqual(a.unweighted, [
+    'Vol de mana (8%)', 'Dégâts contre les morts-vivants (150 %)',
+    'Dégâts contre les démons (65 %)', 'Châsses (2)'
+  ]);
+  assert.equal(scoreItem('Socketed (4)\n+80% Damage to Demons').score,0);
+  assert.equal(scoreItem('Socketed\n-80% Damage to Demons\n25-80% Damage to Undead').effectCount,0);
+});
+
+test('contextual OCR repairs preserve new values, including genuine 6 and 8', () => {
+  const text = '+60 to Attack Rating\n176% Damage to Undead\n8% Life Stolen per Hit\n' +
+    '8% MANA STRLEN PER HIT\n+86% ENHANCED Dafa GE\nADDS 8-16 CèLD DAMAGE\n' +
+    'ADOS 6-8 LIGHTNING DAMAGE\nENOCKBACK\nSecrereo (4)';
+  const a = scoreItem(text);
+  assert.equal(a.stats.ar,60);
+  assert.equal(a.stats.ed,86);
+  assert.equal(a.stats.leech,8);
+  assert.equal(a.stats.cold_dmg,8);
+  assert.equal(a.stats.lightning_dmg,6);
+  assert.equal(a.stats.dmg,0);
+  assert.deepEqual(a.unweighted,['Recul de la cible','Vol de mana (8%)',
+    'Dégâts contre les morts-vivants (176 %)','Châsses (4)']);
+  assert.equal(scoreItem('Bone Rend\nGreat Axe\nTwo-Hand Damage: 14 to 48').effectCount,0);
+});
+
+test('only an isolated glyph with the upper left gap of a 3 can replace an OCR 8', () => {
+  const {openThree,readTooltip} = require('../tooltip');
+  function glyph(closed) {
+    const width=21, height=31;
+    const data=new Uint8ClampedArray(width*height*4).fill(255);
+    for (let y=0;y<height;y++) {
+      for (let x=0;x<width;x++) {
+        const cap = y < 7 && x >= 2 && x < 17;
+        const right = x >= 11 && x <= 16 && y <= 16;
+        const bowl = Math.abs(Math.hypot(x-10,y-21)-7) < 3;
+        const stem = closed && x >= 2 && x <= 6 && y < 15;
+        if (cap || right || bowl || stem) data[4*(y*width+x)] = 0;
+      }
+    }
+    return {width,height,data};
+  }
+  const patch=glyph(false);
+  assert.equal(openThree(patch),true);
+  assert.equal(openThree(glyph(true)),false);
+  assert.equal(openThree({...patch,width:40}),false);
+  const canvas={getContext:()=>({getImageData:()=>patch})};
+  const tooltip={canvas,lines:[]};
+  const word={text:'8%',symbols:[
+    {text:'8',bbox:{x0:0,y0:0,x1:21,y1:31}},
+    {text:'%',bbox:{x0:23,y0:0,x1:40,y1:31}}
+  ]};
+  const input={text:'8% Life Stolen per Hit',lines:[{words:[word]}]};
+  assert.equal(readTooltip(input,tooltip),'3% Life Stolen per Hit');
+  assert.equal(tooltip.checkedThree,true);
+  assert.equal(tooltip.checkedFive,undefined);
+  word.symbols[1].bbox.x0=12;
+  assert.equal(readTooltip(input,tooltip),input.text);
+  assert.equal(readTooltip(input,null),input.text);
+});

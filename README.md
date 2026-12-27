@@ -40,6 +40,23 @@ Le calcul applique le coefficient des compétences à la [Maîtrise du lancer](h
 
 Le détail hors barème affiche la fuite du monstre touché (25 %), le recul, la réduction des dégâts magiques (2) et la récupération de mana selon les dégâts subis (35 %). Ces deux derniers effets n’augmentent ni la réduction des dégâts physiques ni la réserve de mana.
 
+## Exemple Bone Rend
+
+Sur la capture testée, l’infobulle de la grande hache contient treize lignes bleues. Sept entrent dans le tableau. Les dégâts élémentaires utilisent le minimum de chaque plage.
+
+| Bonus | Valeur | Corps à corps | Lanceur de sorts |
+|---|---:|---:|---:|
+| Dégâts augmentés | +61 % | 488 | 0 |
+| Score d’attaque contre les morts-vivants | +50 | 100 | 0 |
+| Réduction des dégâts | 7 | 84 | 42 |
+| Vol de vie | 3 % | 30 | 0 |
+| Dégâts de froid | 3 à 14 | 6 | 12 |
+| Dégâts de foudre | 1 à 8 | 2 | 4 |
+| Dégâts de feu | 1 à 4 | 2 | 4 |
+| **Total** | | **712** | **62** |
+
+Le barème conserve le premier bonus au score d’attaque. Une note précise que les +50 contre les morts-vivants comptent et que le +32 général est exclu. L’ordre de ces deux lignes influence donc le résultat. Les dégâts contre les morts-vivants (175 %), le vol de mana (3 %), la réduction des dégâts magiques (2), le recul et les trois châsses restent visibles hors barème.
+
 ## Interprétation
 
 Chaque ligne vaut la valeur détectée multipliée par le poids du profil. Les coefficients et les seuils sont définis dans `scoring.js`. Les bonus de poids nul restent visibles. Le calcul retient le premier bonus reconnu de chaque catégorie et le minimum des plages de dégâts. Il additionne les résistances élémentaires et compte une seule fois la résistance globale.
@@ -56,7 +73,7 @@ Deux lectures de la zone sélectionnée sont comparées à des tailles ou contra
 
 Lorsque chaque ligne de l’image correspond à une ligne de texte, **Lignes à vérifier** signale les effets que l’application n’a pas compris. Cliquer sur une ligne sélectionne son texte dans l’éditeur. Le score et la liste se mettent à jour pendant la correction.
 
-Les corrections de forme, comme la distinction du 5 et du 6 dans la police classique, utilisent les pixels de l’image. Elles ne s’appliquent pas à une valeur numérique saisie au clavier. Une alerte signale les désaccords ou les lignes absentes du tableau. Plusieurs lectures peuvent faire la même erreur. Recadrer sans changer la résolution aide à préserver la forme des chiffres.
+Pour les longs blocs peu contrastés en police classique, l’application isole les lignes bleues de l’inventaire et les compare à deux échelles. Elle examine la forme des chiffres pour distinguer le 3 du 8 et le 5 du 6. Ces corrections visuelles ne s’appliquent pas aux valeurs numériques saisies au clavier. Une alerte signale les chiffres ambigus et les écarts entre lectures. Plusieurs lectures peuvent faire la même erreur. Recadrer sans changer la résolution aide à préserver la forme des chiffres.
 
 Le navigateur charge Tesseract.js 5.1.1 à la demande depuis jsDelivr, avec le moteur WebAssembly et les données de langue anglaises et françaises. La reconnaissance s’exécute localement. L’application n’envoie pas la capture à un serveur. Prévoir une connexion pour le téléchargement des ressources. La saisie manuelle fonctionne hors ligne.
 
@@ -72,7 +89,13 @@ npx playwright install chromium webkit
 npm run test:ocr
 ```
 
-Dans Chromium et WebKit, le test importe le PNG de Stone Buckle seul et dans un cadre de 1 080 × 850 pixels. Il vérifie les cinq lignes, les deux effets hors barème, le changement de profil et les modifications manuelles de l’endurance et du score d’attaque. Il génère aussi une image des sept lignes de Howltusk pour vérifier les deux scores, la correction d’une ligne mal lue et l’affichage sur écran étroit. Playwright n’est utilisé que pour les tests.
+Dans Chromium et WebKit, le test importe le PNG de Stone Buckle seul et dans un cadre de 1 080 × 850 pixels. Il vérifie les cinq lignes, les deux effets hors barème, le changement de profil et les modifications manuelles de l’endurance et du score d’attaque. Il génère aussi des images des sept lignes de Howltusk et des treize lignes de Bone Rend pour vérifier les deux scores, la correction d’une ligne mal lue et l’affichage sur écran étroit. Playwright n’est utilisé que pour les tests.
+
+Pour rejouer le test avec la capture originale de Bone Rend (313 × 466 pixels), préciser son chemin local. Le test vérifie alors les treize lignes reconnues, y compris les bornes supérieures des plages de dégâts. Le PNG reste en dehors du dépôt.
+
+```sh
+D2R_BONE_REND=/chemin/vers/bone-rend.png npm run test:ocr
+```
 
 Pour vérifier la lecture dans le navigateur, importer une image contenant les trois lignes suivantes.
 
