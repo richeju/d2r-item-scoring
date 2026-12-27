@@ -438,33 +438,60 @@ function prepareTooltip(image, turn = 0) {
   };
 }
 
+// Faint text over the inventory benefits from masking and a stronger
+// contrast stretch. Preserve fine strokes on high-contrast screenshots.
+function faintBlueText({data,width}, lines) {
+  let total = 0, bright = 0;
+  for (const {left,right,top,bottom} of lines) {
+    for (let y=top; y<bottom; y++) {
+      for (let x=left; x<right; x++) {
+        const i = (y*width+x)*4, blue = data[i+2];
+        if (blue < 96 || blue-Math.max(data[i],data[i+1]) < 26) continue;
+        total++;
+        if (blue >= 180) bright++;
+      }
+    }
+  }
+  return bright < total*0.05;
+}
+
 function prepareLegacyTooltip(source,ctx,pixels,lines) {
   const {width,height} = pixels;
   const h = lines[0].bottom - lines[0].top;
   const left = Math.max(0, Math.min(...lines.map(row => row.left)) - h);
   const right = Math.min(width, Math.max(...lines.map(row => row.right)) + h);
   const small = width <= 1.4 * (right - left) && lines[0].top < (right - left);
-  const top = small ? 0 : Math.max(0, lines[0].top - Math.ceil(h / 2));
+  // A long block has enough text for page segmentation on its own. Exclude
+  // the inventory and the white requirements, which can be as tall as the
+  // bonuses themselves. Keep the extra context for short, sparse tooltips.
+  const isolate = lines.length >= 10 && faintBlueText(pixels,lines);
+  const top = small && !isolate ? 0 : Math.max(0, lines[0].top - Math.ceil(h / 2));
   const bottom = Math.min(height, lines.at(-1).bottom + Math.ceil(h / 2));
   // Target ~30 pixels per capital using the baseline spacing rather than
   // individual glyph heights, which vary with antialiasing.
   const pitch = (lines.at(-1).top - lines[0].top) / (lines.length-1);
-  const scale = Math.min(4, Math.max(1, 48 / pitch));
+  // Use whole multiples of the original pixel grid when comparing two
+  // sizes. A fractional resample can close the upper gap of a small 3.
+  const scale = Math.min(4, Math.max(1, isolate ? Math.round(48 / pitch) : 48 / pitch));
+  const checkScale = isolate ? (scale === 4 ? 3 : scale+1) : scale;
   const margin = 24;
   const cropWidth = right - left, cropHeight = bottom - top;
-  if ((cropWidth*scale + 2*margin) * (cropHeight*scale + 2*margin) > 4000000) return null;
+  const maxScale = Math.max(scale,checkScale);
+  if ((cropWidth*maxScale + 2*margin) * (cropHeight*maxScale + 2*margin) > 4000000) return null;
   const patch = ctx.getImageData(left, top, cropWidth, cropHeight);
 
-  function renderCanvas(boostContrast, enhanceSigns = true) {
+  function renderCanvas(boostContrast, enhanceSigns = true, zoom = scale) {
     const out = document.createElement('canvas');
-    out.width = cropWidth*scale + 2*margin;
-    out.height = cropHeight*scale + 2*margin;
+    out.width = cropWidth*zoom + 2*margin;
+    out.height = cropHeight*zoom + 2*margin;
     for (let y=top; y<bottom; y++) {
+      const row = isolate && lines.find(line => y >= line.top-2 && y < line.bottom+2);
       for (let x=left; x<right; x++) {
         const blue = pixels.data[(y*width + x)*4 + 2];
-        const value = 255 - (boostContrast ? (blue - 20) * 255 / 180 : blue);
+        const ink = isolate ? (row && x >= row.left-2 && x < row.right+2 ? (blue-50)*1.7 : 0) :
+          boostContrast ? (blue-20)*255/180 : blue;
         const i = ((y-top)*cropWidth + x-left)*4;
-        patch.data[i] = patch.data[i+1] = patch.data[i+2] = value;
+        patch.data[i] = patch.data[i+1] = patch.data[i+2] = 255-ink;
       }
     }
     ctx.putImageData(patch, left, top);
@@ -473,12 +500,12 @@ function prepareLegacyTooltip(source,ctx,pixels,lines) {
     draw.fillRect(0, 0, out.width, out.height);
     draw.imageSmoothingQuality = 'high';
     draw.drawImage(source, left, top, right-left, bottom-top, margin, margin,
-      (right-left)*scale, (bottom-top)*scale);
+      (right-left)*zoom, (bottom-top)*zoom);
     if (!enhanceSigns) return out;
     for (const {signs} of lines) {
       for (const {x,y,size} of signs) {
-        const cx = margin + (x-left)*scale, cy = margin + (y-top)*scale;
-        const unit = size * scale;
+        const cx = margin + (x-left)*zoom, cy = margin + (y-top)*zoom;
+        const unit = size * zoom;
         draw.fillStyle = 'white';
         draw.fillRect(cx-unit, cy-unit, 1.8*unit, 2*unit);
         draw.fillStyle = 'black';
@@ -491,21 +518,19 @@ function prepareLegacyTooltip(source,ctx,pixels,lines) {
 
   return {
     canvas:renderCanvas(true),
-    comparison:renderCanvas(false),
+    comparison:renderCanvas(false,true,checkScale),
     tieBreak:small ? null : () => renderCanvas(false,false),
     lines:lines.map(row => ({
-      y: margin + ((row.top + row.bottom)/2 - top)*scale,
+      y: margin + (row.cy-top)*scale,
+      comparisonY: margin + (row.cy-top)*checkScale,
       stem: row.signs.some(sign => sign.singleStem && sign.x-row.left < h)
     }))
   };
 }
 
-// The legacy 5 has a broad flat cap and a vertical left edge. The 6 has
-// a narrow diagonal stroke starting on the right. Only use this evidence
-// on isolated glyphs in the original OCR pass, never on manual input.
-function flatToppedFive({width, height, data}) {
-  if (height < 18 || width < height*0.48 || width > height*0.88) return false;
-  function ink(x0, y0, x1, y1) {
+// Measure an isolated glyph on a common grid regardless of OCR zoom.
+function glyphInk({width, height, data}) {
+  return function ink(x0, y0, x1, y1) {
     let total = 0, count = 0;
     for (let y=y0; y<=y1; y++) {
       for (let x=x0; x<=x1; x++) {
@@ -515,14 +540,35 @@ function flatToppedFive({width, height, data}) {
       }
     }
     return total/count;
-  }
-  const left = ink(4,2,7,5), right = ink(12,2,15,5);
-  const stem = ink(6,5,8,7), gap = ink(11,5,14,7);
-  return Math.min(left,right) > 85 && left > 0.8*right && left <= 2*right && stem > 1.2*gap;
+  };
 }
 
-function readLegacyDigits(text, line, canvas) {
-  if (!canvas || !line.words || !text.includes('6')) return text;
+// The legacy 5 has a broad flat cap and a vertical left edge. The 6 has
+// a narrow diagonal stroke starting on the right.
+function flatToppedFive(patch) {
+  const {width,height} = patch;
+  if (height < 18 || width < height*0.48 || width > height*0.88) return false;
+  const ink = glyphInk(patch);
+  const left = ink(4,2,7,5), right = ink(12,2,15,5);
+  const stem = ink(6,5,8,7), gap = ink(11,5,14,7);
+  const cap = Math.min(left,right) > 85 || (left > 105 && right > 75 && stem > 1.6*gap);
+  return cap && left > 0.8*right && left <= 2*right && stem > 1.2*gap;
+}
+
+// In this font the 3 has a closed lower bowl, like an 8. The open upper
+// left must be substantially lighter than all three surrounding strokes.
+function openThree(patch) {
+  const {width,height} = patch;
+  if (height < 18 || width < height*0.48 || width > height*0.85) return false;
+  const ink = glyphInk(patch);
+  const gap = ink(2,7,5,9), cap = ink(4,1,11,4);
+  const right = ink(11,5,15,8), bowl = ink(3,12,7,16);
+  const weakest = Math.min(cap,right,bowl);
+  return weakest > 90 && gap < 0.55*weakest;
+}
+
+function readLegacyDigits(text, line, canvas, tooltip) {
+  if (!canvas || !line.words || !/[68]/.test(text)) return text;
   let offset = 0;
   const chars = text.split('');
   for (const word of line.words) {
@@ -532,13 +578,19 @@ function readLegacyDigits(text, line, canvas) {
     const symbols = word.symbols;
     if (!symbols || symbols.map(s => s.text).join('') !== word.text) continue;
     for (const [j, symbol] of symbols.entries()) {
-      if (symbol.text !== '6' || !symbol.bbox) continue;
+      if (!['6','8'].includes(symbol.text) || !symbol.bbox) continue;
       const {x0,y0,x1,y1} = symbol.bbox;
       // Merged or overlapping boxes cannot identify a single digit.
       if (symbols[j-1]?.bbox?.x1 > x0+2 || symbols[j+1]?.bbox?.x0 < x1-2 ||
           x1 <= x0 || y1 <= y0) continue;
       const patch = canvas.getContext('2d').getImageData(x0,y0,x1-x0,y1-y0);
-      if (flatToppedFive(patch)) chars[start+j] = '5';
+      if (symbol.text === '6' && flatToppedFive(patch)) {
+        chars[start+j] = '5';
+        tooltip.checkedFive = true;
+      } else if (symbol.text === '8' && openThree(patch)) {
+        chars[start+j] = '3';
+        tooltip.checkedThree = true;
+      }
     }
   }
   return chars.join('');
@@ -597,16 +649,18 @@ function readTooltip(data, tooltip, canvas = tooltip?.canvas) {
       }
       return corrected;
     }
-    const corrected = readLegacyDigits(text,line,canvas);
-    if (corrected !== text) tooltip.checkedFive = true;
+    const corrected = readLegacyDigits(text,line,canvas,tooltip);
     const box = line.bbox;
     // A lone 1 is a single upright stroke. Recover it only when the image
     // and the recognized line agree on its position.
-    if (!box || !tooltip.lines.some(row => row.stem && row.y >= box.y0 && row.y < box.y1)) return corrected;
+    if (!box || !tooltip.lines.some(row => {
+      const y = canvas === tooltip.comparison ? row.comparisonY ?? row.y : row.y;
+      return row.stem && y >= box.y0 && y < box.y1;
+    })) return corrected;
     return corrected.replace(/^\+ *[I!|]? +(?=T[OE®&] +[A-Z])/i, '+1 ');
   }).join('\n');
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { findBonusLines, readTooltip, findTextBlocks, hasItemGrid, openSlashedZeros, flatToppedFive };
+  module.exports = { findBonusLines, readTooltip, findTextBlocks, hasItemGrid, openSlashedZeros, flatToppedFive, openThree };
 }

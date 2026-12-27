@@ -60,7 +60,7 @@ function cleanOcrText(text) {
     .replace(/(\d)([I|\]]+)(?= *(?:%|TO\b|T[E®]\b|AU[X]?\b))/gi,
       (_, first, marks) => first + '1'.repeat(marks.length))
     .replace(/(\d)(?:@@|OO)(?=[%0-9 \n]|$)/gi, (_, first) => first + '00')
-    .replace(/(\d)(?:Q@|[OQ@®Ø])(?=[%0-9 \n]|$)/gi, (_, first) => first + '0')
+    .replace(/(\d)(?:Q@|[OQ@®Ø©])(?=[%0-9 \n]|$)/gi, (_, first) => first + '0')
     .replace(/[*#«»©+]+ *(?=\d)/g, '+')
     .replace(/\bD[EÉ]RENSE\b/gi, 'DEFENSE')
     .replace(/\b(?:REESIS[TY]|RESISY|RESISR|RESISTT|R£SIST|REFIST)\b/gi, 'RESIST')
@@ -81,13 +81,23 @@ function cleanOcrText(text) {
     .replace(/\b(DURABILITY: *\d+) ER (?=\d)/gi, '$1 OF ')
     .replace(/\bATTAC[KHRE]{1,2}ERR? TA[KXR]ES DAMA[CG]E (?:OF|ER|EF|®F|&F) +([\d|]+)/gi,
       (_, number) => 'ATTACKER TAKES DAMAGE OF ' + number.replace(/\|/g, '1'))
-    .replace(/\bDA+M+A+[CG]{1,2}E\b/gi, 'DAMAGE')
+    .replace(/\bDA+M+A+ *[CG]{1,2}E\b/gi, 'DAMAGE')
+    // Restrict repairs of broken words to the surrounding affix. The legacy
+    // font often splits DAMAGE and confuses the crossed O with E or R.
+    .replace(/\bENHANCED DA[FMDS][A-Z]{0,2}A *[CG]E\b/gi, 'ENHANCED DAMAGE')
+    .replace(/\bC[EÈÉOÆR]?LD(?= +DAMAGE\b)/gi, 'COLD')
+    .replace(/\b(LIFE|MANAS?) ST[OER]LE[NM](?= PER HIT\b)/gi,
+      (_, name) => (name.toUpperCase() === 'LIFE' ? 'LIFE' : 'MANA') + ' STOLEN')
+    .replace(/\bMANS(?= STOLEN PER HIT\b)/gi, 'MANA')
+    .replace(/^ *[EK]N[OE]C[KR][B5SH]ACK *$/gim, 'KNOCKBACK')
+    .replace(/\bS[EO]C[KRX]ER?[TR][ES][DBO](?= *\(\d+\))/gi, 'SOCKETED')
     .replace(/\bTHR[OE]WING +\[?MASTERY\b/gi, 'THROWING MASTERY')
     .replace(/\bHIT CAUSES M[OE]NSTER TO FLEE\b/gi, 'HIT CAUSES MONSTER TO FLEE')
     .replace(/\bDAMAGE TAKEN G[OE]ES T[EO®] [I\[]?MANA\b/gi, 'DAMAGE TAKEN GOES TO MANA')
-    .replace(/\bRE[DP]UCE[DP] BY\b/gi, 'REDUCED BY')
+    .replace(/\bRE[BPD]{1,2}U{1,2}CE[DP] [BS][YV](?= *\+?\d)/gi, 'REDUCED BY')
+    .replace(/\bMA(?:CC|CK|CIC)(?= DAMAGE REDUCED BY\b)/gi, 'MAGIC')
     .replace(/\bB[EO]{1,3}N{1,2}U{1,2}S(?= +TO +ATTACK RATING)/gi, 'BONUS')
-    .replace(/\bAPPS(?= +\d+-\d+ +(?:[A-Z]+ +)?[DP]AMA[CG]E)/gi, 'ADDS')
+    .replace(/\bA[DPBO]{2}S(?= +\d+-\d+ +(?:[A-Z]+ +)?[DP]AMA[CG]E)/gi, 'ADDS')
     .replace(/\bAJ[ŒE]UTE\b/gi, 'AJOUTE')
     .replace(/\bAJOUTE +([\dIL|]+) +[AÀ] +([\dIL|]+)(?= +(?:PTS? DE )?D[EÉ]G[AÂ]TS)/gi,
       (_, low, high) => 'AJOUTE ' + low.replace(/[IL|]/gi,'1') + '-' + high.replace(/[IL|]/gi,'1'))
@@ -226,6 +236,25 @@ function readSkills(text) {
   return {value:Number(general?.[1] || 0), label:labels.skills};
 }
 
+// Other attack ratings can have a different target or unit. Preserve the
+// order and describe every line without adding unlike bonuses together.
+function readAttackRatings(text) {
+  const ratings = [];
+  for (const line of text.split('\n')) {
+    const match = line.match(/(\d+)(%)? *(?:BONUS )?(?:TO |AU )?(?:ATTACK RATING|(?:TAUX|SCORE) D ?ATTAQUE)\b/);
+    if (!match || !Number(match[1])) continue;
+    const value = Number(match[1]);
+    let target = '';
+    if (/\b(?:AGAINST|CONTRE|VERSUS|VS)\b/.test(line)) {
+      if (/\b(?:UNDEAD|MORTS?[- ]VIVANTS?)\b/.test(line)) target = ' contre les morts-vivants';
+      else if (/\bDEMONS?\b/.test(line)) target = ' contre les démons';
+      else target = ' selon la cible';
+    }
+    ratings.push({value, target, label:'+' + value + (match[2] ? ' %' : '') + target});
+  }
+  return ratings;
+}
+
 function parseStats(normalized) {
   // Keep line boundaries so requirements cannot supply values to the next affix.
   const variable = [];
@@ -270,6 +299,7 @@ function parseStats(normalized) {
   }).filter(entry => entry.value);
 
   const skill = readSkills(text);
+  const ratings = readAttackRatings(text);
   const stats = {
     res: resistances.reduce((sum, item) => sum + item.value, 0),
     str: bonus('STRENGTH|STR|FORCE'),
@@ -287,7 +317,7 @@ function parseStats(normalized) {
     ed: read(/(\d+(?:\.\d+)?)% *(?:ENHANCED DAMAGE|DEGATS AUGMENTES)/),
     mf: read(/(\d+)% *(?:BETTER CHANCE (?:OF GETTING [^%\n]{0,20}ITEMS|TO FIND|OF FINDING)|(?:DE )?CHANCES? [^%\n]*?OBJETS)/),
     rep: read(/(?:REPLENISH LIFE|REGENERE LA VIE) *\+?(\d+)|REND *\+?(\d+) PV/),
-    ar: read(/(\d+)%? *(?:BONUS )?(?:TO |AU )?(?:ATTACK RATING|(?:TAUX|SCORE) D ?ATTAQUE)/),
+    ar: ratings[0]?.value || 0,
     defense: read(/(\d+)% *(?:ENHANCED DEFENSE|DEFENSE ENHANCED|DEFENSE AMELIOREE|DEFENSE AUGMENTEE)|DEFENSE (?:AUGMENTEE|AMELIOREE) (?:DE |OF )?\+?(\d+)%/),
     stamina: bonus('MAXIMUM STAMINA|ENDURANCE MAXIMALE'),
     dmg: read(/(?:^|\n) *(?:DAMAGE|DEGATS) *\+(\d+)\b|(?:^|\n) *\+(\d+) (?:TO )?(?:DAMAGE|DEGATS) *(?=\n|$)|ADDS *(\d+)-\d+ *DAMAGE|AJOUTE *(\d+)-\d+ *DEGATS(?! DE )|\+(\d+) (?:(?:TO )?(?:MAXIMUM|MINIMUM) DAMAGE|AUX DEGATS (?:MAX|MIN)\b)/),
@@ -303,12 +333,12 @@ function parseStats(normalized) {
   if (!stats.poison_dmg) {
     stats.poison_dmg = read(/(?:^|[\n +])(\d+) (?:POISON DAMAGE|DEGATS DE POISON)\b/);
   }
-  return {stats, resistances, variable, skillLabel:skill.label};
+  return {stats, resistances, variable, skillLabel:skill.label, ratings};
 }
 
 function scoreItem(raw, archetype = 'melee') {
   const normalized = normalizeText(raw);
-  const {stats, resistances, variable, skillLabel} = parseStats(normalized);
+  const {stats, resistances, variable, skillLabel, ratings} = parseStats(normalized);
   if (!Object.hasOwn(weightsByArchetype, archetype)) throw new RangeError('Profil inconnu');
   const weights = weightsByArchetype[archetype];
   const contributions = Object.entries(stats)
@@ -338,6 +368,9 @@ function scoreItem(raw, archetype = 'melee') {
     ['Récupération rapide', /(\d+)% FASTER HIT RECOVERY/, '%'],
     ['Régénération de mana', /(?:REGENERATE [I\[]?MANA \+?(\d+)%|REND \+?(\d+)% DE MANA)/, '%'],
     ['Réduction des dégâts magiques', /\b(?:I?M[A-Z.]{1,5}I[CG](?:AL)? DAMAGE REDUCED BY|DEGATS MAGIQUES REDUITS DE) \+?(\d+)/],
+    ['Dégâts contre les morts-vivants', /^ *\+?(\d+)% (?:DAMAGE (?:TO|AGAINST) UNDEAD|(?:DE )?DEGATS (?:CONTRE|AUX) (?:LES )?MORTS?[- ]VIVANTS?) *$/m, ' %'],
+    ['Dégâts contre les démons', /^ *\+?(\d+)% (?:DAMAGE (?:TO|AGAINST) DEMONS?|(?:DE )?DEGATS (?:CONTRE|AUX) (?:LES )?DEMONS?) *$/m, ' %'],
+    ['Châsses', /^ *(?:SOCKETED|SERTIE?S?|CHASSES?) *\((\d+)\) *$/m],
     ['Mana récupéré selon les dégâts subis', /(\d+)% (?:DAMAGE TAKEN GOES TO MANA|(?:DES )?DEGATS(?: SUBIS| RECUS)? (?:VONT AU|(?:SONT )?(?:CONVERTIS|TRANSFORMES) EN) MANA)\b/, ' %'],
     ['Drain d’endurance ralenti', /(\d+)% SLOWER STAMINA DRAIN/, '%']
   ];
@@ -349,20 +382,20 @@ function scoreItem(raw, archetype = 'melee') {
   if (stats.skills && skillLabel !== labels.skills) {
     notes.push('Le calcul applique le poids des compétences à la maîtrise du lancer. Seules les attaques de lancer en profitent.');
   }
-  if (stats.ar) {
-    const ratings = normalized.split('\n').filter(line => /\b(?:ATTACK RATING|(?:TAUX|SCORE) D ATTAQUE)\b/.test(line));
-    if (ratings.length > 1) notes.push('Plusieurs bonus au score d’attaque. Seule la première valeur reconnue compte.');
-    if (ratings.some(line => /\b(?:AGAINST|CONTRE|VERSUS|VS)\b/.test(line))) {
-      notes.push('Ce bonus d’attaque dépend de la cible. Le calcul le compte à sa valeur affichée.');
-    }
+  const extraRatings = ratings.slice(1).map(rating => rating.label);
+  if (extraRatings.length) {
+    notes.push('Seule la première valeur du score d’attaque compte (' + ratings[0].label +
+      '). Le calcul ne cumule pas ce bonus avec ' + extraRatings.join(', ') + '.');
+  } else if (ratings[0]?.target) {
+    notes.push('Ce bonus d’attaque dépend de la cible. Le calcul retient ' + ratings[0].label + '.');
   }
   if (stats.skills && normalized.split('\n').filter(line =>
       /\b(?:SKILLS|SKILL LEVELS|COMPETENCES?|ONLY|UNIQUEMENT|THROWING MASTERY|MAITRISE DU LANCER)\b/.test(line)).length > 1) {
     notes.push('Plusieurs lignes de compétences. Seule la première valeur reconnue compte.');
   }
   const scoredLines = contributions.length + Math.max(0, resistances.length - 1);
-  const effectCount = scoredLines + unweighted.length;
-  return { normalized, stats, resistances, variable, notes, contributions, unweighted, scoredLines, effectCount, score, summary: summarizeScore(score, archetype, contributions) };
+  const effectCount = scoredLines + unweighted.length + extraRatings.length;
+  return { normalized, stats, resistances, variable, notes, contributions, unweighted, extraRatings, scoredLines, effectCount, score, summary: summarizeScore(score, archetype, contributions) };
 }
 
 if (typeof module !== 'undefined') module.exports = { cleanOcrText, normalizeText, fixCommonOcrMistakes, scoreItem, labels, weightsByArchetype };

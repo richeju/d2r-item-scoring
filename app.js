@@ -135,7 +135,8 @@ function preservesValues(first, second) {
   return first.contributions.every(({key,value}) => key === 'res' || second.stats[key] === value) &&
     first.resistances.every(({label,value}) =>
       second.resistances.some(other => other.label === label && other.value === value)) &&
-    first.unweighted.every(effect => second.unweighted.includes(effect));
+    first.unweighted.every(effect => second.unweighted.includes(effect)) &&
+    first.extraRatings.every(rating => second.extraRatings.includes(rating));
 }
 
 function sameBonusesDisagree(first, second) {
@@ -143,6 +144,7 @@ function sameBonusesDisagree(first, second) {
   return keys.every(key => Boolean(first.stats[key]) === Boolean(second.stats[key])) &&
     keys.some(key => first.stats[key] !== second.stats[key]) &&
     first.unweighted.every(effect => second.unweighted.includes(effect)) &&
+    first.extraRatings.every(rating => second.extraRatings.includes(rating)) &&
     second.resistances.length >= first.resistances.length;
 }
 
@@ -313,17 +315,25 @@ async function processImageBlob(file) {
       warning = 'Un zéro a été lu deux fois au même endroit. ' +
         (warning || 'Vérifie les chiffres sur la capture.');
     }
-    if (tooltip?.checkedFive) {
-      warning = 'Les 5 et les 6 se ressemblent dans cette police. ' +
-        (warning || 'Vérifie les chiffres sur la capture.');
+    const similarDigits = [];
+    if (tooltip?.checkedThree) similarDigits.push('3 et 8');
+    if (tooltip?.checkedFive) similarDigits.push('5 et 6');
+    if (similarDigits.length) {
+      warning = ('Chiffres proches dans cette police (' + similarDigits.join(', ') +
+        '). ' + (warning || 'Vérifie les valeurs sur la capture.'));
     }
     input.value = text;
     input.rows = Math.min(16, Math.max(7, input.value.split('\n').length));
     const complete = item.effectCount > 1 && item.effectCount === detectedLines;
-    const overview = complete ? item.effectCount + ' effets reconnus' +
-      (item.unweighted.length ? ', dont ' + item.unweighted.length + ' hors barème.' : '.') :
-      'Vérifie les valeurs dans le tableau.';
-    statusMessage(text ? 'Lecture terminée. ' + (warning || overview) :
+    let overview = '';
+    if (complete) {
+      overview = item.effectCount + ' effets reconnus';
+      if (item.extraRatings.length) overview += ', dont ' + item.scoredLines + ' dans le tableau';
+      else if (item.unweighted.length) overview += ', dont ' + item.unweighted.length + ' hors barème';
+      overview += '.';
+    }
+    const summary = [overview,warning].filter(Boolean).join(' ');
+    statusMessage(text ? 'Lecture terminée. ' + (summary || 'Vérifie les valeurs dans le tableau.') :
       'Aucun texte détecté. Recadre la capture ou saisis les bonus.', !text);
     if (text && warning) byId('status').className = 'warning';
     render();
