@@ -5,6 +5,29 @@ const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const {chromium, webkit} = require('playwright');
 
+// Exercise the complete image path without publishing a browser screenshot.
+async function howltuskImage(page) {
+  const data = await page.evaluate(() => {
+    const lines = [
+      '+2 TO THROWING MASTERY', 'HIT CAUSES MONSTER TO FLEE +25%', 'KNOCKBACK',
+      '+80% ENHANCED DEFENSE', '+5 TO DEXTERITY', 'MAGIC DAMAGE REDUCED BY 2',
+      '+35% DAMAGE TAKEN GOES TO MANA'
+    ];
+    const canvas = document.createElement('canvas');
+    canvas.width = 900;
+    canvas.height = 420;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.font = '32px Arial';
+    ctx.fillStyle = '#8c8cff';
+    ctx.textAlign = 'center';
+    lines.forEach((s,i) => ctx.fillText(s,450,54+i*52));
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  return {name:'seven-affixes.png', mimeType:'image/png', buffer:Buffer.from(data,'base64')};
+}
+
 async function check(browserType) {
   const browser = await browserType.launch();
   try {
@@ -32,7 +55,8 @@ async function check(browserType) {
       'Endurance maximale': [8,1,8],
       'Résistance à la foudre': [8,10,80]
     });
-    assert.equal(await page.innerText('#otherEffects'), 'Dégâts renvoyés (+1) · Rayon lumineux (+1)');
+    const beltEffects = ['Dégâts renvoyés (+1)', 'Rayon lumineux (+1)'];
+    assert.deepEqual(await page.locator('#otherEffects li').allTextContents(), beltEffects);
     await page.click('#magnifier summary');
     assert.ok(await page.locator('#ocrView canvas').isVisible());
     assert.match(await page.locator('#debugLog').textContent(), /Seconde lecture/);
@@ -61,13 +85,56 @@ async function check(browserType) {
     });
     await waitForReading();
     assert.equal(await score(), '178 pts');
-    assert.equal(await page.innerText('#otherEffects'), 'Dégâts renvoyés (+1) · Rayon lumineux (+1)');
+    assert.deepEqual(await page.locator('#otherEffects li').allTextContents(), beltEffects);
     await editor.fill('+100 to Attack Rating against Demons');
     assert.match(await page.innerText('#scoreNotes'), /cible/);
     await page.click('#resetBtn');
     assert.equal(await page.isVisible('#scoreNotes'), false);
     assert.equal(await score(), '—');
     assert.equal(await page.locator('#ocrView canvas').count(), 0);
+
+    await page.setInputFiles('#screenshot', await howltuskImage(page));
+    await waitForReading();
+    assert.equal(await score(), '204 pts');
+    assert.match(await page.innerText('#status'), /7 effets reconnus, dont 4 hors barème/);
+    assert.equal(await page.locator('#detailsTable tbody tr').count(), 3);
+    assert.match(await page.innerText('#detailsTable'), /Maîtrise du lancer/);
+    assert.equal(await page.locator('#otherEffects li').count(), 4);
+    assert.equal(await page.isVisible('#review'), false);
+    await page.selectOption('#archetype','caster');
+    assert.equal(await score(), '110 pts');
+    const helm = await editor.inputValue();
+    // A second pass may recover a missing effect, but it must not change
+    // the numbers or silently replace a different effect.
+    const comparisons = await page.evaluate(() => {
+      const first = scoreItem('+5 to Dexterity\nKnoxback\nMagic Damage Reduced by 2');
+      const full = '+5 to Dexterity\nKnockback\nMagic Damage Reduced by 2';
+      const second = scoreItem(full);
+      return [
+        preferAlternate(first, second, 3),
+        compareReadings(second, first, 3),
+        preferAlternate(first, scoreItem(full.replace('+5', '+6')), 3),
+        preferAlternate(first, scoreItem(full.replace('by 2', 'by 3')), 3),
+        preferAlternate(first, second, 2)
+      ];
+    });
+    assert.deepEqual(comparisons, [true,'',false,false,false]);
+    await editor.fill(helm.replace(/knockback/i,'KNOXBACK'));
+    await page.click('#reviewSummary');
+    const button = page.locator('#reviewLines button');
+    assert.equal(await button.count(),1);
+    assert.equal(await button.innerText(),'KNOXBACK');
+    await button.click();
+    assert.equal(await editor.evaluate(el => el.value.slice(el.selectionStart,el.selectionEnd)), 'KNOXBACK');
+    await page.keyboard.insertText('Knockback');
+    assert.equal(await page.isVisible('#review'), false);
+    assert.equal(await page.locator('#otherEffects li').count(),4);
+    assert.equal(await score(), '110 pts');
+    await page.setViewportSize({width:340,height:780});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),340);
+    await page.click('#resetBtn');
+    assert.equal(await page.isVisible('#unweighted'),false);
+    assert.equal(await page.locator('#reviewLines button').count(),0);
     assert.deepEqual(errors, []);
     console.log(browserType.name(), 'OK');
   } finally {

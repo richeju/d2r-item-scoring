@@ -518,3 +518,93 @@ test('several separate cards in a contact sheet cannot produce a single score', 
   assert.ok(!hasItemGrid([group(250),group(670)]));
   assert.ok(!hasItemGrid([]));
 });
+
+test('Howltusk accounts for seven effects even with repeated letters from OCR', () => {
+  const raw = [
+    '+2 TO THROWING MASTERY', 'HIT Causes MONsTER TO FLEE +25%', 'KNOcKBACK',
+    '+80% ENHANCED DEFENSE', '+5 TO DEXTERITY', 'Magic DAmaAace REDUCED BY 2',
+    '+35% DAMAGE TAKEN Goes TO MANA'
+  ].join('\n');
+  const item = scoreItem(raw);
+  assert.deepEqual(item.contributions.map(({label,value,subtotal}) => [label,value,subtotal]), [
+    ['Dextérité',5,20], ['Maîtrise du lancer',2,24], ['Défense améliorée',80,160]
+  ]);
+  assert.equal(item.score,204);
+  assert.equal(scoreItem(raw,'caster').score,110);
+  assert.deepEqual(item.unweighted,[
+    'Fuite du monstre touché (25 %)', 'Recul de la cible',
+    'Réduction des dégâts magiques (2)', 'Mana récupéré selon les dégâts subis (35 %)'
+  ]);
+  assert.equal(item.scoredLines,3);
+  assert.equal(item.effectCount,7);
+  assert.equal(item.stats.mana,0);
+  assert.equal(item.stats.dr,0);
+  assert.equal(item.stats.dmg,0);
+  assert.equal(scoreItem(item.normalized).score,204);
+  assert.equal(item.notes.length,1);
+});
+
+test('the printed values take priority over the item name and the OCR font', () => {
+  const item = scoreItem([
+    '+1 Te THReWING [MASTERY', 'HIT Causes MeNsTER Te FLEe +12%', 'KN@®CKBACK',
+    '+64% ENHANCED DEFENSE', '+3 Teo DEXTERITY', 'Magic DamaGce REDUCED sy 5',
+    '+17% Damace TAKEN Gees Te [MANA'
+  ].join('\n'));
+  assert.equal(item.effectCount,7);
+  assert.equal(item.stats.skills,1);
+  assert.equal(item.score,152);
+  assert.deepEqual(item.unweighted,[
+    'Fuite du monstre touché (12 %)', 'Recul de la cible',
+    'Réduction des dégâts magiques (5)', 'Mana récupéré selon les dégâts subis (17 %)'
+  ]);
+  assert.equal(scoreItem('HOWLTUSK\nGREAT HELM\nDEFENSE: 64\nREQUIRED STRENGTH: 63').effectCount,0);
+});
+
+test('French masteries, fear, knockback and mana returned after damage', () => {
+  const text = [
+    '+2 à la maîtrise du lancer', 'Le monstre touché s’enfuit 25 %', 'Recul',
+    'Défense augmentée de +80 %', '+5 à la dextérité', 'Dégâts magiques réduits de 2',
+    '35 % des dégâts vont au mana'
+  ].join('\n');
+  const item = scoreItem(text);
+  assert.equal(item.score,204);
+  assert.equal(scoreItem(text,'caster').score,110);
+  assert.equal(item.effectCount,7);
+  assert.equal(item.stats.skills,2);
+  assert.equal(item.unweighted.length,4);
+  assert.equal(item.stats.mana,0);
+  assert.equal(item.stats.dr,0);
+});
+
+test('keep damage and mana from other lines separate from conditional effects', () => {
+  const item = scoreItem([
+    'Magic Damage Reduced by 12', 'Damage Reduced by 7', '+15% Damage Taken Goes To Mana',
+    '+40 to Mana', 'Hit Causes Monster to Flee +17%', 'Knockback'
+  ].join('\n'));
+  assert.equal(item.stats.dr,7);
+  assert.equal(item.stats.mana,40);
+  assert.equal(item.score,124);
+  assert.equal(item.effectCount,6);
+  assert.equal(scoreItem('Magic Damage Reduced by 2\nKnockback').score,0);
+  assert.equal(scoreItem('35% Damage Taken Goes To Mana').score,0);
+  assert.equal(scoreItem('15% Damage Taken Goes To Mana\n+22 to Mana','caster').score,110);
+  assert.equal(scoreItem('Hit Causes Monster to Flee').effectCount,0);
+  assert.equal(scoreItem('Knockback Resistance').effectCount,0);
+});
+
+test('only a genuine skill level can provide Throwing Mastery points', () => {
+  for (const text of ['Howltusk', 'Throwing Mastery', 'Level 2 Throwing Mastery (12/12 Charges)',
+    '+2% to Throwing Mastery', '-2 to Throwing Mastery', '20% Chance to Cast Level 3 Throwing Mastery',
+    '+2 to Throwing Mastery (10/20 Charges)', 'Required Level: 2\nThrowing Mastery']) {
+    assert.equal(scoreItem(text).stats.skills,0,text);
+  }
+  assert.equal(scoreItem('+3 to Throwing Mastery (Barbarian Only)').stats.skills,3);
+  const a = scoreItem('+1 to All Skills\n+2 to Throwing Mastery');
+  assert.equal(a.stats.skills,1);
+  assert.equal(a.contributions[0].label,'Compétences');
+  const b = scoreItem('+2 to Throwing Mastery\n+1 to All Skills');
+  assert.equal(b.stats.skills,2);
+  assert.equal(b.score,24);
+  assert.equal(b.contributions[0].label,'Maîtrise du lancer');
+  assert.ok(b.notes.some(line=>line.includes('première')));
+});
