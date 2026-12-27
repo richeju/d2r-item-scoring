@@ -1,77 +1,520 @@
-const fs = require('fs');
-const assert = require('assert');
-const vm = require('vm');
-assert.ok(fs.existsSync('index.html'), 'index.html should exist');
-console.log('Basic check passed: index.html exists');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {normalizeText, scoreItem, labels, weightsByArchetype} = require('../scoring');
 
-// Verify fixCommonOcrMistakes handles special characters
-const html = fs.readFileSync('index.html', 'utf8');
-const inlineScripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)]
-  .map(match => match[1])
-  .filter(script => script.trim());
-assert.ok(inlineScripts.length > 0, 'index.html should contain an inline application script');
-for (const script of inlineScripts) {
-  new vm.Script(script, { filename: 'index.html' });
-}
-console.log('Inline JavaScript syntax check passed');
-
-const fixStart = html.indexOf('function fixCommonOcrMistakes');
-const fixEnd = html.indexOf('function extractValue', fixStart);
-assert(fixStart !== -1 && fixEnd !== -1, 'fixCommonOcrMistakes function not found');
-const fixFnText = html.slice(fixStart, fixEnd);
-eval(fixFnText);
-const cleaned = fixCommonOcrMistakes('foo +1% bar');
-assert.ok(cleaned.includes('+10%'), 'should replace +1% with +10%');
-const cleaned2 = fixCommonOcrMistakes('DAMACE REDUCED BY 15%');
-assert.ok(cleaned2.includes('DAMAGE'), 'should fix DAMACE spelling');
-const cleaned3 = fixCommonOcrMistakes('+1 T ALL SKILLS');
-assert.ok(cleaned3.includes(' TO ALL SKILLS'), 'should fix TO ALL SKILLS');
-const cleaned4 = fixCommonOcrMistakes('LIGHNING DAMAGE');
-assert.ok(cleaned4.includes('LIGHTNING'), 'should normalize misspelled lightning');
-console.log('fixCommonOcrMistakes check passed');
-
-const extractEnd = html.indexOf('function debugLog', fixEnd);
-assert(extractEnd !== -1, 'extractValue function end not found');
-eval(html.slice(fixEnd, extractEnd));
-
-const normalizeStart = html.indexOf('function normalizeText');
-assert(normalizeStart !== -1, 'normalizeText function not found');
-const normalizeTextBlock = html.slice(normalizeStart, fixStart);
-eval(normalizeTextBlock);
-const normalized = normalizeText('20 to strength 15 to all resistances');
-assert.ok(normalized.includes('+20 TO STRENGTH'), 'should restore missing plus for attributes');
-assert.ok(
-  normalized.includes('+15 TO ALL RESISTANCES'),
-  'should restore missing plus for resistances'
-);
-console.log('normalizeText check passed');
-
-const beltOcr = normalizeText(
-  'STONE BUCKLE BELT DEFENSE 7 DURABILITY 11 OF 16 REQUIRED STRENGTH 26 ' +
+const belt = 'STONE BUCKLE BELT DEFENSE 7 DURABILITY 11 OF 16 REQUIRED STRENGTH 26 ' +
   'REQUIRED LEVEL 4 16% TO ATTACK RATING 24% ENHANCED DEFENSE ' +
-  '2 TO STRENGTH +6 MAXIMUM STAMINA LIGHTNING RESIST +8'
-);
-assert.ok(beltOcr.includes('+2 TO STRENGTH'), 'should restore a missing plus before strength');
-assert.ok(beltOcr.includes('+6 MAXIMUM STAMINA'), 'should preserve maximum stamina');
+  '2 TO STRENGTH +6 MAXIMUM STAMINA LIGHTNING RESIST +8';
 
-const attackRating = extractValue(
-  beltOcr,
-  /\+?([0-9]+)%?\s*(?:TO\s+)?(?:ATTACK\s*RATING|TAUX\s*D?ATTAQUE)/
-);
-const enhancedDefense = extractValue(
-  beltOcr,
-  /([0-9]+)%\s*(?:ENHANCED\s*DEFENSE|DEFENSE\s*ENHANCED|DEFENSE\s*AMELIOREE)/
-);
-const strength = extractValue(
-  beltOcr,
-  /\+?([0-9]+)\s+(?:(?:TO\s+)?(?:STRENGTH|STR)|(?:TO\s+)?FORCE)/
-);
-const stamina = extractValue(
-  beltOcr,
-  /\+?([0-9]+)\s*(?:TO\s*)?(?:MAXIMUM\s*STAMINA|ENDURANCE\s*MAXIMALE)/
-);
-assert.strictEqual(attackRating, 16, 'should parse percentage to attack rating');
-assert.strictEqual(enhancedDefense, 24, 'should parse enhanced defense');
-assert.strictEqual(strength, 2, 'should parse strength without using required strength');
-assert.strictEqual(stamina, 6, 'should parse maximum stamina');
-console.log('Stone Buckle OCR regression check passed');
+test('Stone Buckle – original OCR and both profiles', () => {
+  const melee = scoreItem(belt);
+  assert.match(melee.normalized, /\+2 TO STRENGTH/);
+  assert.match(melee.normalized, /\+6 MAXIMUM STAMINA/);
+  assert.deepEqual(Object.fromEntries(melee.contributions.map(row => [row.key,row.value])),
+    {ar:16, defense:24, str:2, stamina:6, res:8});
+  assert.equal(melee.score, 178);
+  const caster = scoreItem(belt, 'caster');
+  assert.equal(caster.score, 123);
+  assert.equal(caster.contributions.find(row => row.key === 'str').subtotal, 0);
+  assert.doesNotMatch(caster.summary.message, /Force/);
+});
+
+test('common OCR spelling errors and missing plus signs', () => {
+  assert.equal(normalizeText('DAMACE REDUCED BY 15%'), 'DAMAGE REDUCED BY 15%');
+  assert.equal(normalizeText('+1 T ALL SKILLS'), '+1 TO ALL SKILLS');
+  assert.equal(normalizeText('LIGHNING DAMAGE'), 'LIGHTNING DAMAGE');
+  assert.equal(normalizeText('20 to strength 15 to all resistances'),
+    '+20 TO STRENGTH +15 TO ALL RESISTANCES');
+});
+
+test('keep real 1% and integers ending in 6', () => {
+  const item = scoreItem('+16 to Strength\n+26 to life\n+1% Enhanced Defense');
+  assert.equal(item.score, 176);
+  assert.equal(item.normalized, normalizeText(item.normalized));
+  assert.equal(scoreItem('Fire Resist +36%').stats.res, 36);
+});
+
+test('do not score requirements, durability, base defense or penalties', () => {
+  for (const raw of ['Required strength: 26\nRequired level: 36\nStrength',
+    'Durability: 10 of 16 Strength', 'Niveau requis : 12 Force requise : 16',
+    'Defense: 70\nLife Stolen', '-20% Faster Cast Rate\n−15 à la force\nFire Resist -20%']) {
+    assert.equal(scoreItem(raw).score, 0, raw);
+  }
+});
+
+test('resistances in either direction, without reusing adjacent numbers', () => {
+  assert.equal(scoreItem('Cold Resist +5 Fire Resist +8 All Resistances +16').stats.res, 29);
+  assert.equal(scoreItem('+15 to All Resistances\n+5% to Poison Resist').stats.res, 20);
+  assert.equal(scoreItem('Toutes les résistances +10\nRésistance à la foudre : +6 %').stats.res, 16);
+});
+
+test('equivalent French and English tooltips', () => {
+  const fr = '+16 à la force\n+12 en dextérité\n+6 à la vitalité\n+26 à la vie\n+10 au mana\n' +
+    '+2 à toutes les compétences\n+20 % vitesse d’attaque augmentée\n+16 au score d’attaque';
+  const en = '+16 to Strength\n+12 to Dexterity\n+6 to Vitality\n+26 to Life\n+10 to Mana\n' +
+    '+2 to All Skills\n+20% Increased Attack Speed\n+16 to Attack Rating';
+  assert.deepEqual(scoreItem(fr).stats, scoreItem(en).stats);
+  assert.equal(scoreItem(fr).score, 576);
+});
+
+test('no double counting life or mana gained on kill', () => {
+  const item = scoreItem('+3 Life after each Kill\n+4 to Mana after each Kill\n6% Life Stolen per Hit');
+  assert.equal(item.stats.hp, 0);
+  assert.equal(item.stats.mana, 0);
+  assert.equal(item.score, 70);
+});
+
+test('separate physical and elemental damage', () => {
+  assert.equal(scoreItem('Ajoute 5 à 12 dégâts de feu').score, 10);
+  assert.equal(scoreItem('Adds 5 – 12 Lightning Damage\nAdds 6-10 Damage').score, 46);
+});
+
+test('empty or unrecognized input', () => {
+  for (const raw of ['', '   ', 'objet inconnu']) {
+    assert.deepEqual(scoreItem(raw).contributions, []);
+    assert.equal(scoreItem(raw).score, 0);
+  }
+});
+
+test('tier boundaries and fractional weights', () => {
+  assert.equal(scoreItem('+10 to Strength').summary.className, 'evaluation-average');
+  assert.equal(scoreItem('+20 to Strength').summary.className, 'evaluation-strong');
+  assert.equal(scoreItem('+5% Faster Cast Rate', 'caster').summary.className, 'evaluation-average');
+  assert.equal(scoreItem('+10% Faster Cast Rate', 'caster').summary.className, 'evaluation-strong');
+  assert.equal(scoreItem('+5 Maximum Stamina', 'caster').score, 2.5);
+  assert.equal(scoreItem('1,1% Enhanced Damage').score, 8.8);
+});
+
+test('all supported bonuses have a label and valid weights for both profiles', () => {
+  const examples = {
+    hp:'to Life', vit:'to Vitality', str:'to Strength', dex:'to Dexterity', res:'to All Resistances',
+    ias:'% Increased Attack Speed', leech:'% Life Stolen', cb:'% Chance of Crushing Blow',
+    ds:'% Deadly Strike', ed:'% Enhanced Damage', dr:'Damage Reduced by 3',
+    lapk:'Life after each Kill', mapk:'Mana after each Kill', fcr:'% Faster Cast Rate',
+    skills:'to All Skills', mf:'% Better Chance of Getting Magic Items',
+    rep:'Replenish Life +3', ar:'to Attack Rating', dmg:'to Maximum Damage', frw:'% Faster Run/Walk',
+    mana:'to Mana', defense:'% Enhanced Defense', stamina:'Maximum Stamina',
+    cold_dmg:'Adds 3-10 Cold Damage', fire_dmg:'Adds 3-10 Fire Damage',
+    lightning_dmg:'Adds 3-10 Lightning Damage', poison_dmg:'Adds 3-10 Poison Damage'
+  };
+  assert.deepEqual(Object.keys(examples).sort(), Object.keys(labels).sort());
+  for (const [key, example] of Object.entries(examples)) {
+    const raw = example.includes('3') ? example : '+3 ' + example;
+    for (const profile of ['melee','caster']) {
+      const item = scoreItem(raw, profile);
+      assert.equal(item.stats[key], 3, raw);
+      assert.equal(item.contributions.length, 1, raw);
+      assert.ok(Number.isFinite(item.score), raw);
+    }
+  }
+});
+
+test('magic find does not absorb other percentages', () => {
+  assert.equal(scoreItem('10% Chance of Crushing Blow 25% de chances de trouver des objets magiques').stats.mf, 25);
+  assert.equal(scoreItem('25% Better Chance of Getting Magic Items').stats.mf, 25);
+});
+
+test('French stat names with a colon', () => {
+  assert.equal(scoreItem('Force : +16\nDextérité : +10').score, 136);
+});
+
+test('the screenshot has +15 attack rating, +8 stamina, +2 strength and +8 lightning resistance', () => {
+  const tooltip = [
+    'STONE BUCKLE', 'BELT', 'Derense: 7', 'DURABILITY: 15 er 16',
+    'REQUIRED STRENGTH: 25', 'REQUIRED LEVEL: 4', '+15 T® ATTACK RATING',
+    '+24% ENHANCED DEFENSE', '+2 Te STRENGTH', '+8 Maximum STAMINA',
+    'LIGHTNING RESIST +8%', 'ATTacreEr Takes Damace er |', '+1 Te LIGHT RADIUS'
+  ].join('\n');
+  const item = scoreItem(tooltip);
+  assert.deepEqual(Object.fromEntries(item.contributions.map(row => [row.key,row.subtotal])),
+    {ar:30, defense:48, str:12, stamina:8, res:80});
+  assert.equal(item.score, 178);
+  assert.equal(scoreItem(tooltip, 'caster').score, 124);
+  assert.deepEqual(item.unweighted, ['Dégâts renvoyés (+1)', 'Rayon lumineux (+1)']);
+  assert.equal(scoreItem(item.normalized).score, 178);
+});
+
+test('OCR punctuation is handled without changing genuine digits or guessing missing ones', () => {
+  assert.equal(scoreItem('#2 Te STRENGTH\nLIGHTNING RESIST *B%').score, 92);
+  assert.equal(scoreItem('“16 Te ATTACK RATING\n*24% ENHANCED DEFENSE').score, 80);
+  assert.equal(scoreItem('+224% Enhanced Defense').stats.defense, 224);
+  assert.equal(scoreItem('+6 Maximum Stamina').stats.stamina, 6);
+  assert.equal(scoreItem('+16 T® STRENGTH').stats.str, 16);
+  assert.equal(scoreItem('+ Te STRENGTH\nLightning Resist +').score, 0);
+  assert.equal(scoreItem('Required Strength: 26\n+12 to Dexterity').stats.str, 0);
+  assert.equal(scoreItem('Ring B%\n+1% Enhanced Defense').score, 2);
+});
+
+test('detect tiny plus signs by geometry, not by tooltip text or absolute position', () => {
+  const {findBonusLines} = require('../tooltip');
+  const width = 300, height = 140;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const buffer = {data,width,height};
+  function rect(x,y,w,h) {
+    for(let i=y; i<y+h; i++) for(let j=x; j<x+w; j++) data[4*(i*width+j)+2] = 160;
+  }
+  assert.deepEqual(findBonusLines(buffer), []);
+  rect(37,6,6,9); // an unrelated coloured digit
+  for (const y of [41,57,73]) {
+    rect(103,y+4,5,1);
+    if (y!==73) rect(105,y+2,1,5);
+    for(let i=0;i<8;i++) rect(111+i*8,y,5,10);
+  }
+  const lines = findBonusLines(buffer);
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines.map(row => row.signs.length), [1,1,0]);
+  assert.equal(lines[1].signs[0].x, 105.5);
+});
+
+test('recover a missing 1 only with matching pixel evidence', () => {
+  const {readTooltip} = require('../tooltip');
+  const data = {
+    text:'+ Te LIGHT RADIUS\n+ TO STRENGTH\n+6 TO DEXTERITY',
+    lines:[{bbox:{y0:5,y1:30}},{bbox:{y0:50,y1:80}},{bbox:{y0:100,y1:125}}]
+  };
+  const tooltip = {lines:[{y:18,stem:true},{y:64,stem:false},{y:110,stem:true}]};
+  assert.equal(readTooltip(data, tooltip), '+1 Te LIGHT RADIUS\n+ TO STRENGTH\n+6 TO DEXTERITY');
+  assert.equal(readTooltip(data, null), data.text);
+  assert.equal(readTooltip({...data, lines:[]}, tooltip), data.text);
+});
+
+test('French charms, crafted jewellery and gloves use the existing categories', () => {
+  const ring = scoreItem([
+    '+2 aux niv. de compétence du barbare', 'Vitesse de sort très rapide : +10 %',
+    '+1 à la force', '+16 au mana', 'Rend 8% de mana',
+    'Résistance au froid : +26%', 'Résistance à la foudre : +6%',
+    'Résistance au feu : +6%', 'Résistance au poison : +6%'
+  ].join('\n'));
+  assert.equal(ring.score, 506);
+  assert.deepEqual(ring.resistances.map(r => r.value), [26,6,6,6]);
+  assert.equal(ring.stats.mana, 16);
+  assert.equal(ring.stats.skills, 2);
+  assert.equal(ring.stats.fcr, 10);
+  assert.equal(scoreItem('+6 aux dégâts min.').stats.dmg, 6);
+  assert.equal(scoreItem('+8 aux dégâts max.').stats.dmg, 8);
+  assert.equal(scoreItem('+7 d’endurance maximale').stats.stamina, 7);
+  assert.equal(scoreItem('Défense augmentée de +35 %').stats.defense, 35);
+  assert.equal(scoreItem('Rend +3 PV').stats.rep, 3);
+  assert.equal(scoreItem('10% de vie volée à chaque coup').stats.leech, 10);
+  assert.equal(scoreItem('15% de chances suppl. d’obtenir des objets magiques').stats.mf, 15);
+});
+
+test('English class skills, elemental damage and ranges on actual items', () => {
+  const spirit = scoreItem([
+    '+2 to All Skills', '+30% Faster Cast Rate', '+55% Faster Hit Recovery',
+    'Adds 1-50 Lightning Damage', 'Adds 3-14 Cold Damage',
+    '+75 Poison Damage Over 5 Seconds', '7% Life Stolen per Hit',
+    '+250 Defense vs. Missile', '+22 to Vitality', '+92 to Mana'
+  ].join('\n'));
+  assert.equal(spirit.score, 580);
+  assert.equal(spirit.stats.dmg, 0);
+  assert.equal(spirit.stats.defense, 0);
+  assert.equal(scoreItem('Ajoute 3 à 6 pts de dégâts de froid').stats.cold_dmg, 3);
+  assert.equal(scoreItem('+90 pts de dégâts de poison en 5 s').stats.poison_dmg, 90);
+  assert.equal(scoreItem('+2 to Bow and Crossbow Skills (Amazon Only)').stats.skills, 2);
+  assert.equal(scoreItem('+2 to Assassin Skill Levels').stats.skills, 2);
+  assert.equal(scoreItem('+2 to Amazon Skill Levels\n+2 to All Skills').stats.skills, 2);
+});
+
+test('a range of possible rolls is not a fixed roll or a damage interval', () => {
+  const list = scoreItem([
+    '+150 - 200% Enhanced Damage', '5 – 9% Life Stolen per hit',
+    'All Resistances +20-30', 'Adds 25-50 Damage', '+10 to Strength'
+  ].join('\n'));
+  assert.deepEqual(list.variable, ['+150-200%', '5-9%', '+20-30']);
+  assert.equal(list.score, 210);
+  assert.equal(list.stats.ed, 0);
+  assert.equal(list.stats.res, 0);
+  assert.equal(list.stats.leech, 0);
+  assert.equal(list.stats.dmg, 25);
+  assert.equal(scoreItem('Adds 3-14 Cold Damage').stats.cold_dmg, 3);
+  assert.equal(scoreItem('Fire Resist +16%\n-20% Faster Cast Rate').stats.fcr, 0);
+});
+
+test('do not mistake magic damage reduction, mana steal or base stats for other bonuses', () => {
+  for (const text of ['Magic Damage Reduced by 12', 'MaGcic DaAmAGE REDUCED BY [2',
+      '5% de mana volé à chaque coup', '5% Mana Stolen per Hit',
+      'Increase Maximum Life 5%', 'Defense: 120\nRequired Level: 78',
+      '-25% To Enemy Fire Resist', 'Poison Length Reduced by 25%']) {
+    assert.equal(scoreItem(text).score, 0, text);
+  }
+  assert.equal(scoreItem('Physical Damage Received Reduced by 8%').stats.dr, 8);
+});
+
+test('OCR handles slashed zeros in names and numbers, keeping genuine 19s and 100s', () => {
+  const ocr = scoreItem('*IO To MANA\nCeLD RESIST *33%\nPæ@Is®N RESIST *6%\n+3@% FASTER RUN/W ALK');
+  assert.equal(ocr.stats.mana, 10);
+  assert.equal(ocr.stats.res, 39);
+  assert.equal(ocr.stats.frw, 30);
+  assert.equal(scoreItem('Vitesse de sort très rapide : +19%').stats.fcr, 19);
+  assert.equal(scoreItem('+100% Enhanced Defense').stats.defense, 100);
+  assert.equal(scoreItem('19% BETTER CHANCE ®F GETTING MAGIC ITEMS').stats.mf, 19);
+  assert.equal(scoreItem('+1@ AUX P@INTS DE VIE').stats.hp, 10);
+  assert.equal(scoreItem('+150% ENdANCED DAMAGE').stats.ed, 150);
+});
+
+test('ignore stray blue icons and keep adjacent left-aligned text together', () => {
+  const {findTextBlocks} = require('../tooltip');
+  const width = 460, height = 180, data = new Uint8ClampedArray(width*height*4);
+  function paint(x,y,w,h) {
+    for (let i=y; i<y+h; i++) {
+      for (let j=x; j<x+w; j++) data[4*(i*width+j)+2] = 192;
+    }
+  }
+  paint(15,9,12,10);
+  paint(82,40,120,12);
+  paint(82,62,90,12);
+  paint(82,84,255,12);
+  paint(418,62,11,7);
+  const {lines} = findTextBlocks({width,height,data});
+  assert.deepEqual(lines.map(row => [row.left,row.right]), [[82,202],[82,172],[82,337]]);
+});
+
+test('slashed zero processing leaves open characters and narrow digits intact', () => {
+  const {openSlashedZeros} = require('../tooltip');
+  const width = 60, height = 26;
+  const data = new Uint8ClampedArray(width*height*4).fill(255);
+  const dark = (x,y) => { data[4*(y*width+x)] = 0; };
+  for (let x=0; x<14; x++) {
+    for (let y=0; y<14; y++) {
+      const d = Math.hypot(x-6.5,y-6.5);
+      if (d <= 7 && (d >= 5 || Math.abs(x+y-13) < 2)) {
+        dark(3+x,6+y);
+        if (x<10 || Math.abs(y-6.5)>3) dark(24+x,6+y);
+      }
+    }
+    dark(48,6+x);
+  }
+  const original = data.slice();
+  openSlashedZeros({width,height,data},[{cy:13}],0,24);
+  assert.equal(original[4*(12*width+10)], 0);
+  assert.equal(data[4*(12*width+10)], 255);
+  for (let y=0; y<height; y++) {
+    const from = (y*width+18)*4, to = (y+1)*width*4;
+    assert.deepEqual(data.slice(from,to), original.slice(from,to));
+  }
+});
+
+test('French mana on kill and lightning damage are separate from base mana and resistance', () => {
+  const item = scoreItem([
+    'Vitesse de sort très rapide : +10%', 'AJOUTE | À ll PTS DE DÉGÂTS DE FOUDRE',
+    'Résistance à la foudre : +19%', 'Résistance au feu : +14%',
+    '+1 de mana après chaque victime', "14% de chances suppl. d’obtenir des objets magiques"
+  ].join('\n'));
+  assert.equal(item.stats.mana, 0);
+  assert.equal(item.stats.mapk, 1);
+  assert.equal(item.stats.lightning_dmg, 1);
+  assert.equal(item.stats.res, 33);
+  assert.equal(item.score, 381);
+  assert.equal(scoreItem('+3 de vie après chaque victime').stats.lapk, 3);
+  assert.equal(scoreItem('RÉSISTANCE av FreID : +8%').stats.res, 8);
+});
+
+test('damage and attack rating labels seen on boots, shields and weapons', () => {
+  assert.equal(scoreItem('20% BeNUS TO ATTACK RATING').stats.ar, 20);
+  assert.equal(scoreItem('Apps 15-25 DAMAGE').stats.dmg, 15);
+  assert.equal(scoreItem('Damage +344').stats.dmg, 344);
+  assert.equal(scoreItem('+12 Damage').stats.dmg, 12);
+  for (const text of ['Fire Damage +14','One-Hand Damage: 15 to 25',
+    'Damage +340-400','+12 Damage Taken Goes To Mana']) {
+    assert.equal(scoreItem(text).stats.dmg, 0, text);
+  }
+});
+
+test('effects without a weight are listed separately, with no change to the score', () => {
+  const item = scoreItem('+2 to All Skills\n+5 to All Attributes\nAll Resistances +30');
+  assert.equal(item.score, 324);
+  assert.deepEqual(item.unweighted, ['Tous les attributs (5)']);
+  assert.equal(item.scoredLines, 2);
+  assert.equal(item.effectCount, 3);
+  const extra = scoreItem('+15 to Energy\n10% Faster Hit Recovery\n5% de mana volé à chaque coup');
+  assert.equal(extra.score, 0);
+  assert.equal(extra.unweighted.length, 3);
+});
+
+test('legacy glyph check requires both the flat top and the vertical stem', () => {
+  const {flatToppedFive} = require('../tooltip');
+  function glyph(diagonal) {
+    const width = 20, height = 30;
+    const data = new Uint8ClampedArray(width*height*4).fill(255);
+    for (let y=0; y<height; y++) {
+      for (let x=0; x<width; x++) {
+        const cap = diagonal ? Math.abs(x-(15-y*0.9)) < 3 : y<6 || (x>=3 && x<=8);
+        const loop = Math.abs(Math.hypot(x-10,y-20)-7) < 3;
+        if ((y<15 && cap) || loop) data[4*(y*width+x)] = 0;
+      }
+    }
+    return {width,height,data};
+  }
+  assert.equal(flatToppedFive(glyph(false)), true);
+  assert.equal(flatToppedFive(glyph(true)), false);
+  assert.equal(flatToppedFive({...glyph(false), width:48}), false);
+  assert.equal(scoreItem('+16 to Attack Rating\n+26% Enhanced Defense').score, 84);
+});
+
+test('colored bonuses and extra brackets stay separate from the item requirements', () => {
+  assert.equal(scoreItem('+2 en pièges (Assassin uniquement)').stats.skills, 2);
+  assert.equal(scoreItem('+2 To [MANA AFTER EACH KILL').stats.mapk, 2);
+  assert.equal(scoreItem('M..cic DAMAGE REDUCED BY 3').score, 0);
+  assert.equal(scoreItem('15% CHANCE @F CRUSHING BLew').stats.cb, 15);
+  assert.equal(scoreItem('6% Life Stolen per Hit').stats.leech, 6);
+});
+
+test('only remove a duplicated zero if OCR assigns both symbols to the same glyph', () => {
+  const {readTooltip} = require('../tooltip');
+  const data = (positions, text = '+]O0O') => ({
+    text: text + ' TO ATTACK RATING AGAINST DEMONS',
+    lines: [{words: [{text, symbols: [...text].map((c, i) => ({
+      text:c, bbox:{x0:positions[i][0], x1:positions[i][1], y0:0, y1:26}
+    }))}]}]
+  });
+  const image = {adaptive:true, lines:[{}]};
+  const merged = data([[0,16],[32,39],[54,84],[97,109],[96,126]]);
+  const separated = data([[0,16],[32,39],[54,84],[83,109],[114,140]], '+1000');
+  assert.equal(scoreItem(readTooltip(merged,image)).stats.ar,100);
+  assert.equal(image.checkedZero,true);
+  assert.equal(scoreItem(readTooltip(separated,image)).stats.ar,1000);
+  assert.equal(scoreItem('+1000 to Attack Rating').stats.ar,1000);
+  assert.equal(readTooltip(merged,null),merged.text);
+  assert.equal(readTooltip({...merged,lines:[{}]},image),merged.text);
+  assert.equal(readTooltip({...merged,text:'OO in a word'},image),'OO in a word');
+});
+
+test('overlapping zero-like symbols on different baselines are independent', () => {
+  const {readTooltip} = require('../tooltip');
+  const text = '+100';
+  const symbols = [
+    {text:'+'}, {text:'1'},
+    {text:'0',bbox:{x0:27,x1:40,y0:20,y1:36}},
+    {text:'0',bbox:{x0:28,x1:41,y0:10,y1:23}}
+  ];
+  const data = {text,lines:[{words:[{text,symbols}]}]};
+  assert.equal(readTooltip(data,{adaptive:true}),text);
+  assert.equal(scoreItem('+2@@% Enhanced Defense').stats.defense,200);
+  assert.equal(scoreItem('+]OO TO ATTACK RATING').stats.ar,100);
+});
+
+test('aura skill levels, resistances and recovery stay in their respective categories', () => {
+  const amulet = scoreItem([
+    '+] Te OFFENSIVE AURAS (PALADIN ONLY)', '+9% FASTER CAST RATE',
+    '+20 T® ENERGY', '+26 To MANA', 'REGENERATE [MANA 8%', 'LIGHTNING RESIST +36%'
+  ].join('\n'));
+  assert.equal(amulet.stats.skills,1);
+  assert.equal(amulet.stats.mana,26);
+  assert.equal(amulet.stats.fcr,9);
+  assert.equal(amulet.unweighted.length,2);
+  assert.equal(amulet.score,416);
+  const boots = scoreItem([
+    '+10% FASTER RUN/W ALK', '+*10% FASTER HIT RECOVERY', '+3 Te DEXTERITY',
+    'Corp RESIST +22%', 'FIRE ResIST +21%', 'Pæeisæen ResisT #19%'
+  ].join('\n'));
+  assert.deepEqual(boots.resistances.map(r=>r.value),[22,21,19]);
+  assert.equal(boots.stats.frw,10);
+  assert.equal(boots.stats.fcr,0);
+  assert.equal(boots.score,672);
+  assert.equal(scoreItem('Fine Resist +12%').stats.res,12);
+});
+
+test('the public image references are unique and both stored scores agree with the scoring profiles', () => {
+  const references = [...require('./series.json'),...require('./special.json')];
+  const files = new Set(), hashes = new Set();
+  for (const {file,sha256,source,url,expected,melee,caster} of references) {
+    assert.match(file, /^[a-z0-9_-]+\.(png|jpe?g|webp)$/);
+    assert.match(sha256, /^[0-9a-f]{64}$/);
+    assert.equal(new URL(source).protocol,'https:');
+    assert.equal(new URL(url).protocol,'https:');
+    assert.ok(!files.has(file) && !hashes.has(sha256),file);
+    files.add(file);
+    hashes.add(sha256);
+    for (const [key,value] of Object.entries(expected)) {
+      assert.ok(Object.hasOwn(labels,key) && Number.isFinite(value) && value>0, file+' '+key);
+    }
+    for (const [profile,score] of Object.entries({melee,caster})) {
+      const expectedScore = Object.entries(expected).reduce((sum,[key,value]) =>
+        sum + value*weightsByArchetype[profile][key],0);
+      assert.equal(score,Number(expectedScore.toFixed(4)),file+' '+profile);
+    }
+  }
+  assert.ok(files.size > 0);
+});
+
+test('a full-size plus can repair an OCR minus only on the corresponding line', () => {
+  const {findTextBlocks,readTooltip} = require('../tooltip');
+  const width = 230, height = 88, data = new Uint8ClampedArray(width*height*4);
+  function paint(x,y,w,h) {
+    for (let i=y; i<y+h; i++) {
+      for (let j=x; j<x+w; j++) data[4*(i*width+j)+2] = 192;
+    }
+  }
+  for (const y of [10,34,58]) {
+    paint(18,y+7,12,2);
+    if (y!==34) paint(23,y+2,2,12);
+    for(let i=0;i<12;i++) paint(32+i*12,y,8,14);
+  }
+  const {lines} = findTextBlocks({width,height,data});
+  assert.deepEqual(lines.map(l=>l.leadingCross),[true,false,true]);
+  const dataOCR = {text:'-30% Faster Run/Walk\n-15 to Strength\n--15 to Dexterity',lines:[{},{},{}]};
+  const raw = readTooltip(dataOCR,{adaptive:true,lines});
+  assert.equal(raw,'+30% Faster Run/Walk\n-15 to Strength\n+15 to Dexterity');
+  assert.equal(scoreItem(raw).score,180);
+  assert.equal(readTooltip(dataOCR,{adaptive:true,lines:lines.slice(1)}),dataOCR.text);
+  assert.equal(scoreItem(dataOCR.text).score,0);
+});
+
+test('one line cannot supply the number for the next bonus', () => {
+  const item = scoreItem('Regenerate Mana 8%\nLightning Resist +36%');
+  assert.equal(item.normalized,'REGENERATE MANA 8%\nLIGHTNING RESIST +36%');
+  assert.deepEqual(item.unweighted,['Régénération de mana (8%)']);
+  assert.equal(item.score,360);
+  assert.equal(scoreItem('Regenerate Mana +8%').unweighted.length,1);
+});
+
+test('French walking speed, masteries and physical damage reduction are recognized', () => {
+  const necklace = scoreItem([
+    '+2 AUX MAÎTRISES (BARBARE UNIQUEMENT)', 'VITESSE DE SORT TRÈS RAPIDE : +10%',
+    'RÉSISTANCE AU FR@IID : +9%', 'RÉSISTANCE À LA FOUDRE : +27%', 'DÉGÂTS RÉDUITS DE |'
+  ].join('\n'));
+  assert.equal(necklace.stats.skills,2);
+  assert.equal(necklace.stats.dr,1);
+  assert.equal(necklace.stats.res,36);
+  assert.equal(necklace.score,416);
+  for (const word of ['Course','CœurSe','CBURSE','CEURSE']) {
+    assert.equal(scoreItem('+20% à la marche/'+word).stats.frw,20);
+  }
+  assert.equal(scoreItem('30% de chances de lancer trait de foudre').stats.frw,0);
+});
+
+test('explain conditional attack rating and multiple lines of the same kind', () => {
+  const conditional = scoreItem('+100 to Attack Rating against Demons');
+  assert.equal(conditional.stats.ar,100);
+  assert.match(conditional.notes[0],/cible/);
+  const two = scoreItem('5% BoNuUs to Attack Rating\n+107 to Attack Rating');
+  assert.equal(two.stats.ar,5);
+  assert.match(two.notes[0],/première/);
+  const skills = scoreItem('+2 to Combat Skills (Paladin Only)\n+2 to Paladin Skill Levels');
+  assert.equal(skills.stats.skills,2);
+  assert.match(skills.notes[0],/compétences/);
+  assert.deepEqual(scoreItem('+16 to Attack Rating').notes,[]);
+});
+
+test('a spell level is not life, mana or damage', () => {
+  const excerpt = '15% Chance to Cast Level 5 Life Tap on Striking\nReplenish Life +7';
+  assert.equal(scoreItem(excerpt).stats.hp,0);
+  assert.equal(scoreItem(excerpt+'\n+18 to Life').stats.hp,18);
+  assert.equal(scoreItem(excerpt).stats.rep,7);
+  assert.equal(scoreItem('LEVEL 8 MANA SHIELD (20/20 CHARGES)').stats.mana,0);
+  assert.equal(scoreItem('20% Chance to Cast Level 12 Poison Damage').stats.poison_dmg,0);
+  assert.equal(scoreItem('+12 Poison Damage over 4 seconds').stats.poison_dmg,12);
+  assert.equal(scoreItem('Niveau 8 vie').stats.hp,0);
+  assert.equal(scoreItem('5 Life Tap').stats.hp,0);
+});
+
+test('several separate cards in a contact sheet cannot produce a single score', () => {
+  const {hasItemGrid} = require('../tooltip');
+  const group = (x,h=14) => [{cx:x,h,w:170},{cx:x+3,h,w:150}];
+  assert.ok(hasItemGrid([group(250),group(600),group(960)]));
+  assert.ok(!hasItemGrid([group(250),group(270),group(275)]));
+  assert.ok(!hasItemGrid([group(250),group(700),group(850,7)]));
+  assert.ok(!hasItemGrid([group(250),group(670)]));
+  assert.ok(!hasItemGrid([]));
+});

@@ -2,12 +2,17 @@
   "name": "d2r-item-scoring",
   "version": "1.0.0",
   "description": "This project scores Diablo II Resurrected equipment using OCR.",
-  "main": "index.js",
+  "main": "scoring.js",
   "scripts": {
-    "test": "node tests/test.js"
+    "test": "node --check app.js && node --test tests/test.js",
+    "test:ocr": "node tests/ocr.js",
+    "test:series": "node tests/series.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs"
+  "type": "commonjs",
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
 }

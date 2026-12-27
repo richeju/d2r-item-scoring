@@ -1,0 +1,612 @@
+'use strict';
+
+// Localise centred lines of blue bonuses. Inventory icons and isolated
+// defence / damage numbers must not expand the crop to the full screen.
+function findTextBlocks({data, width, height}, {
+  strict = false, mixed = false, x0 = 0, x1 = width, y0 = 0, y1 = height
+} = {}) {
+  const ink = new Uint8Array(width * height);
+  const minPixels = Math.max(2, Math.floor((x1-x0)*0.012));
+  let blueCount = 0;
+  const bands = [];
+  let band;
+  for (let y = y0; y < y1; y++) {
+    let count = 0, left = width, right = 0;
+    for (let x = x0; x < x1; x++) {
+      const index = y * width + x;
+      const r = data[4*index], g = data[4*index + 1], b = data[4*index + 2];
+      if (mixed) {
+        if (Math.max(r,g,b) < 162) continue;
+      } else {
+        if (b < (strict ? 140 : 96) || b-Math.max(r,g) < (strict ? 54 : 26) ||
+            Math.abs(r-g) > (strict ? 44 : 40)) continue;
+      }
+      blueCount++;
+      ink[index] = 1;
+      count++;
+      left = Math.min(left,x);
+      right = x+1;
+    }
+    if (count < minPixels) continue;
+    if (!band || band.bottom < y-1) {
+      band = {top:y, bottom:y+1, left, right};
+      bands.push(band);
+    }
+    band.left = Math.min(band.left,left);
+    band.right = Math.max(band.right,right);
+    band.bottom = y+1;
+  }
+
+  const blocks = [];
+  for (const row of bands) {
+    const h = row.bottom - row.top;
+    if (h < 4 || h > 135 || row.right - row.left < 3*h) continue;
+
+    // Keep the densest run on a baseline, separated by wide horizontal gaps.
+    let run, best;
+    for (let x = row.left; x < row.right; x++) {
+      let count = 0;
+      for (let y = row.top; y < row.bottom; y++) count += ink[y*width + x];
+      if (!count) continue;
+      if (!run || x - run.right > Math.max(24, h*2.35)) {
+        run = {left:x, right:x+1, pixels:0};
+      }
+      run.right = x+1;
+      run.pixels += count;
+      if (!best || run.pixels > best.pixels) best = run;
+    }
+    const w = best.right - best.left;
+    if (w < h*3.3 || w > h*90) continue;
+    const cx = (best.left + best.right)/2, cy = (row.top + row.bottom)/2;
+    const line = {...row, left:best.left, right:best.right, h, w, cx, cy};
+    let group;
+    for (const block of blocks) {
+      const last = block.at(-1), gap = cy - last.cy, size = Math.max(h,last.h);
+      const aligned = Math.abs(cx-last.cx) < size*2.4 || Math.abs(best.left-last.left) < size*0.5;
+      if (aligned && gap > size*0.9 && gap < size*3.1 &&
+          Math.min(h,last.h) > size*0.48 && (!group || block.length > group.length)) {
+        group = block;
+      }
+    }
+    if (!group) blocks.push(group = []);
+    group.push(line);
+  }
+  blocks.sort((a,b) => b.length-a.length || b[0].top-a[0].top);
+  const lines = blocks[0] || [];
+  for (const line of lines) Object.assign(line, findPlusSigns(ink,width,line));
+  return {ink, lines, blocks, blueCount};
+}
+
+function findBonusLines(pixels) {
+  const {lines} = findTextBlocks(pixels);
+  return lines.length >= 2 ? lines : [];
+}
+
+// D2's small decorated plus can look like a digit. Look for an isolated,
+// centrally positioned cross followed by a taller glyph. Never edit digits.
+function findPlusSigns(ink, width, {left, top, right, bottom}) {
+  const h = bottom - top;
+  const glyphs = [];
+  let glyph;
+  for (let x = left; x < right; x++) {
+    for (let y = top; y < bottom; y++) {
+      if (!ink[y * width + x]) continue;
+      if (!glyph || glyph.right < x) {
+        glyph = {left:x, top:y, right:x+1, bottom:y+1};
+        glyphs.push(glyph);
+      }
+      glyph.top = Math.min(glyph.top, y);
+      glyph.bottom = Math.max(glyph.bottom, y+1);
+      glyph.right = x+1;
+    }
+  }
+  // Printed lists sometimes use a full-height '+' that OCR reads as
+  // a minus. Check all four arms and the empty diagonals separately.
+  let leadingCross = false;
+  const first = glyphs[0];
+  if (first && glyphs[1]) {
+    const w = first.right-first.left, size = first.bottom-first.top;
+    if (size >= h*0.65 && size <= h && Math.abs(w-size) <= size*0.18 &&
+        glyphs[1].left-first.right < h*0.5) {
+      const centre = Math.floor((first.top+first.bottom)/2)*width +
+        Math.floor((first.left+first.right)/2);
+      const arm = Math.max(2, Math.floor(size/3));
+      const occupied = (x,y) => Boolean(ink[centre + arm*(y*width+x)]);
+      leadingCross = occupied(0,0) && [-1,1].every(d => occupied(d,0) && occupied(0,d) &&
+        !occupied(d,1) && !occupied(d,-1));
+    }
+  }
+  const signs = [];
+  for (let i=0; i<glyphs.length-1; i++) {
+    const g = glyphs[i], next = glyphs[i+1];
+    const w = g.right - g.left, size = g.bottom - g.top;
+    if (i && g.left - glyphs[i-1].right < h * 0.6) continue;
+    if (size < h * 0.35 || size > h * 0.65 || Math.abs(w - size) > size * 0.25 ||
+        g.top <= top || g.bottom >= bottom || next.left - g.right > h * 0.5 ||
+        next.bottom - next.top < h * 0.75) continue;
+    const x = (g.left + g.right) / 2, y = (g.top + g.bottom) / 2;
+    const center = Math.floor(y) * width + Math.floor(x);
+    const arm = Math.max(1, Math.floor(size / 3));
+    if (ink[center] && ink[center-arm] && ink[center+arm] &&
+        ink[center-width*arm] && ink[center+width*arm]) {
+      const singleStem = next.right-next.left < h*0.3 &&
+        (!glyphs[i+2] || glyphs[i+2].left-next.right > h*0.6);
+      signs.push({x,y,size,singleStem});
+    }
+  }
+  return {signs, leadingCross};
+}
+
+// A small camera tilt can merge several long lines into one blue band.
+// Only rotate when the projection is sharper AND more rows become legible.
+function straighten(source, detection) {
+  const {lines, ink, blocks} = detection;
+  if (lines.length < 2) return null;
+  const pitch = (lines.at(-1).cy-lines[0].cy)/(lines.length-1);
+  const cx = lines[0].cx;
+  const nearby = blocks.slice(1).flat().some(row =>
+    row.h > pitch*1.35 && Math.abs(cx-row.cx) < pitch*3 &&
+    row.bottom > lines[0].top-8*pitch && row.top < lines.at(-1).bottom+4*pitch);
+  if (!nearby) return null;
+  const {width,height} = source;
+  const span = Math.max(...lines.map(row => row.w));
+  const top = Math.max(0, lines[0].top-Math.round(8*pitch));
+  const bottom = Math.min(height,lines.at(-1).bottom+Math.round(4*pitch));
+  const left = Math.max(0,Math.floor(cx-span));
+  const right = Math.min(width,Math.ceil(cx+span));
+  const points = [];
+  const step = Math.max(1,Math.ceil(Math.sqrt((bottom-top)*(right-left)/500000)));
+  for (let y=top; y<bottom; y+=step) {
+    for (let x=left; x<right; x+=step) {
+      if (ink[y*width+x]) points.push(x-cx,y-top);
+    }
+  }
+  const pad = Math.ceil(span*0.08);
+  const counts = new Int32Array(bottom-top+2*pad+2);
+  function sharpness(slope) {
+    counts.fill(0);
+    for (let i=0; i<points.length; i+=2) {
+      counts[pad + points[i+1] - Math.round(slope*points[i])]++;
+    }
+    return counts.reduce((total,count) => total + count*count, 0);
+  }
+  let best = sharpness(0)*1.07, slope = 0;
+  for (let k=-15; k<=15; k++) {
+    const score = sharpness(k/200);
+    if (score > best) { best = score; slope = k/200; }
+  }
+  if (!slope) return null;
+  const out = document.createElement('canvas');
+  out.width = width;
+  out.height = height;
+  const draw = out.getContext('2d', {willReadFrequently:true});
+  const cy = (top+bottom)/2;
+  draw.translate(cx,cy);
+  draw.rotate(-Math.atan(slope));
+  draw.drawImage(source,-cx,-cy);
+  const pixels = draw.getImageData(0,0,width,height);
+  const corrected = findTextBlocks(pixels);
+  return corrected.lines.length > lines.length ? {pixels, detection:corrected} : null;
+}
+
+// A slashed zero can look like @ or 9. On the OCR copy only, clear the
+// interior of a closed, round glyph with ink through its centre. Exclude
+// small plus signs, digits with a tail and open characters.
+function openSlashedZeros(patch, lines, top, pitch) {
+  const {data,width,height} = patch;
+  for (const row of lines) {
+    const y0 = Math.max(0,Math.floor(row.cy-pitch*0.39)-top);
+    const y1 = Math.min(height,Math.ceil(row.cy+pitch*0.39)-top);
+    const glyphs = [];
+    let glyph;
+    for (let x=0; x<width; x++) {
+      for (let y=y0; y<y1; y++) {
+        if (data[(y*width+x)*4] > 122) continue;
+        if (!glyph || x > glyph.right+1) {
+          glyph = {left:x, right:x, top:y, bottom:y};
+          glyphs.push(glyph);
+        }
+        glyph.right = x;
+        glyph.top = Math.min(glyph.top,y);
+        glyph.bottom = Math.max(glyph.bottom,y);
+      }
+    }
+    for (const g of glyphs) {
+      const w = g.right-g.left+1, h = g.bottom-g.top+1;
+      if (h < 8 || h < pitch*0.47 || h > pitch*0.68 || w/h < 0.89 || w/h > 1.32) continue;
+      const value = (x,y) => data[(Math.round(g.top+y*(h-1))*width+Math.round(g.left+x*(w-1)))*4];
+      const corners = [[0,0],[1,1],[0,1],[1,0]];
+      if (corners.some(([x,y]) => value(x,y) < 112)) continue;
+      const edges = [[0,0.5],[1,0.5],[0.5,0],[0.5,1]];
+      if (edges.some(([x,y]) => Math.min(value(x,y), value(0.15+0.7*x,0.15+0.7*y),
+          value(0.08+0.84*x,0.08+0.84*y)) > 140)) continue;
+      if (Math.min(value(0.5,0.5),value(0.45,0.5),value(0.55,0.5)) > 114) continue;
+      for (let y=g.top; y<=g.bottom; y++) {
+        for (let x=g.left; x<=g.right; x++) {
+          const radius = Math.hypot((x-g.left+0.5)/w-0.5, (y-g.top+0.5)/h-0.5);
+          if (radius >= 0.344) continue;
+          const i = (y*width+x)*4;
+          data[i] = data[i+1] = data[i+2] = 255;
+        }
+      }
+    }
+  }
+}
+
+// Some item filters highlight individual bonuses in gold, cyan or green.
+// Follow the same centred baselines only when multiple coloured lines
+// extend the original blue block. A single item title is insufficient.
+function findHighlightedLines(pixels, lines) {
+  if (lines.length < 2) return null;
+  const {width,height,data} = pixels;
+  const first = lines[0], last = lines.at(-1);
+  const pitch = (last.cy-first.cy)/(lines.length-1);
+  const span = Math.max(12*pitch, ...lines.map(line => 0.6*line.w));
+  const x0 = Math.max(0,Math.floor(first.cx-span)), x1 = Math.min(width,Math.ceil(first.cx+span));
+  const y0 = Math.max(0,Math.floor(first.top-6*pitch)), y1 = Math.min(height,Math.ceil(last.bottom+8*pitch));
+  const highlightRatio = ({left,right,top,bottom}, includeGold = false) => {
+    let count = 0;
+    for (let y=top; y<bottom; y++) {
+      for (let x=left; x<right; x++) {
+        const i = (y*width+x)*4;
+        const g = data[i+1];
+        if (g > 145 && (g-data[i] > 40 || (includeGold && g-data[i+2] > 40))) count++;
+      }
+    }
+    return count / ((right-left)*(bottom-top));
+  };
+  if (highlightRatio({left:x0,right:x1,top:y0,bottom:y1}) < 0.001) return null;
+  const {blocks} = findTextBlocks(pixels, {mixed:true, x0, x1, y0, y1});
+  for (const block of blocks) {
+    if (block.length < lines.length+2 ||
+        !lines.every(line => block.some(b => Math.abs(b.cy-line.cy) < pitch*0.3 &&
+          Math.abs(b.cx-line.cx) < pitch))) continue;
+    if (!block.some(line => highlightRatio(line) >= 0.04)) continue;
+    const coloured = block.filter(line => highlightRatio(line, true) >= 0.01);
+    if (coloured.length < 2) continue;
+    const start = Math.min(coloured[0].cy, first.cy) - pitch*1.3;
+    return block.filter(line => line.cy >= start);
+  }
+  return null;
+}
+
+// A collage can leave only a couple of readable rows in each column.
+// Require several genuinely centred blocks of similar type size with
+// a wide separation before rejecting the image as a contact sheet.
+function hasItemGrid(blocks) {
+  const groups = blocks.filter(block => block.length >= 2 && block.every(row =>
+    row.w >= 6*row.h && Math.abs(row.cx-block[0].cx) < row.h*0.6));
+  if (groups.length < 3) return false;
+  return groups.some(([row]) => {
+    const similar = groups.filter(([other]) =>
+      Math.min(row.h,other.h) >= Math.max(row.h,other.h)*0.7);
+    return similar.length >= 3 && similar.some(([other]) => Math.abs(row.cx-other.cx) > 10*row.h);
+  });
+}
+
+function prepareTooltip(image, turn = 0) {
+  const w0 = image.naturalWidth, h0 = image.naturalHeight;
+  if (!w0 || !h0) return null;
+  // Bound the working set on large phone photos, preserving aspect ratio.
+  const factor = w0*h0 > 9000000 ? 2048/Math.max(w0,h0) : 1;
+  const w1 = Math.max(1,Math.round(w0*factor)), h1 = Math.max(1,Math.round(h0*factor));
+  const width = turn ? h1 : w1, height = turn ? w1 : h1;
+  const source = document.createElement('canvas');
+  source.width = width;
+  source.height = height;
+  const ctx = source.getContext('2d', {willReadFrequently:true});
+  if (turn) {
+    ctx.translate(turn > 0 ? width : 0, turn < 0 ? height : 0);
+    ctx.rotate(turn * Math.PI/2);
+  }
+  ctx.drawImage(image, 0, 0, w1, h1);
+  ctx.resetTransform();
+  let pixels = ctx.getImageData(0, 0, width, height);
+  let detection = findTextBlocks(pixels);
+  // A blue cast on a monitor photo can join adjacent rows into large
+  // rectangles. Retry with a stronger colour threshold in this case.
+  const lastBlue = detection.lines.at(-1);
+  const merged = lastBlue && detection.blocks.slice(1).some(block => {
+    const row = block[0], gap = row.top-lastBlue.bottom;
+    return gap >= 0 && gap < 2*lastBlue.h && row.h > 2*lastBlue.h &&
+      Math.abs(row.cx-lastBlue.cx) < 2*lastBlue.h;
+  });
+  if (merged || detection.blueCount > width*height*0.09) {
+    const strict = findTextBlocks(pixels,{strict:true});
+    if (strict.lines.length > detection.lines.length) detection = strict;
+  }
+  // A phone photo saved on its side has no horizontal block of bonus
+  // lines. Only accept the rotation when a full card becomes visible.
+  if (!turn && detection.lines.length < 3 && detection.blueCount >= 160) {
+    const turned = prepareTooltip(image, -1);
+    if (turned?.lines?.length >= 4) {
+      turned.reverse = () => prepareTooltip(image, 1);
+      return turned;
+    }
+  }
+  if (turn && detection.lines.length < 4) return null;
+  const tilt = straighten(source,detection);
+  if (tilt) ({pixels,detection} = tilt);
+  const {blocks, ink} = detection;
+  const mixed = findHighlightedLines(pixels,detection.lines);
+  const lines = mixed || detection.lines;
+  if (!lines.length) return null;
+  const first = lines[0], last = lines.at(-1);
+  if (lines.length === 1 && (first.w < first.h*8 || first.h < 6)) return null;
+
+  // Separate cards must never silently contribute to the same score.
+  const multiple = lines.length >= 3 && blocks.slice(1).some(other =>
+    other.length >= 3 && (other[0].top > last.bottom + last.h*2 ||
+      other.at(-1).bottom < first.top - first.h*2) &&
+    Math.min(first.h,other[0].h) > Math.max(first.h,other[0].h)*0.6);
+  if (multiple || hasItemGrid(blocks)) return {multiple:true};
+
+  // The legacy font uses dense cross-shaped plus signs on a pixel grid.
+  const crosses = mixed ? [] : lines.flatMap(line => line.signs);
+  const dense = crosses.filter(({x,y,size}) => {
+    let count = 0;
+    for (let i=0; i<size; i++) {
+      for (let j=0; j<size; j++) count += ink[Math.floor(y-size/2+i)*width+Math.floor(x-size/2+j)];
+    }
+    return count >= size*size*0.7;
+  });
+  // Rotated phone photos can thicken the strokes of the modern font.
+  // Reserve legacy digit correction for clean, upright pixel grids.
+  if (!turn && !tilt && lines.length >= 2 && dense.length >= 2 && dense.length > crosses.length/2) {
+    // A wide screenshot raises the minimum ink count per scanline.
+    // Re-measure short glyphs within the card, without adding any rows.
+    const inset = Math.min(...lines.map(row => row.left)) - first.h;
+    const end = Math.max(...lines.map(row => row.right)) + first.h;
+    if (first.h < 12 && end-inset < width/2) {
+      const local = findTextBlocks(pixels, {
+        x0:Math.max(0,inset), x1:Math.min(width,end),
+        y0:Math.max(0,first.top-3), y1:Math.min(height,last.bottom+3)
+      });
+      if (local.lines.length === lines.length && local.lines.every((row,i) =>
+          Math.abs(row.cy-lines[i].cy) <= 2 && Math.abs(row.cx-lines[i].cx) <= first.h)) {
+        return prepareLegacyTooltip(source,ctx,pixels,local.lines);
+      }
+    }
+    return prepareLegacyTooltip(source,ctx,pixels,lines);
+  }
+
+  const gaps = lines.slice(1).map((row,i) => row.cy-lines[i].cy).sort((a,b) => a-b);
+  const pitch = gaps.length ? gaps[Math.floor(gaps.length/2)] : first.h*1.8;
+  const left = Math.max(0,Math.floor(Math.min(...lines.map(b => b.left))-pitch*0.35));
+  const right = Math.min(width,Math.ceil(Math.max(...lines.map(b => b.right))+pitch*0.35));
+  const top = Math.max(0,Math.floor(first.top-pitch*0.25));
+  const bottom = Math.min(height,Math.ceil(last.bottom+pitch*0.25));
+  const w = right-left, h = bottom-top, margin = 24;
+  const scale = Math.min(6,60/pitch);
+  if ((w*scale+2*margin)*(h*scale+2*margin) > 4000000) return null;
+
+  let background = 0, area = 0;
+  for (const row of lines) {
+    for (let y=row.top; y<row.bottom; y++) {
+      for (let x=row.left; x<row.right; x++) {
+        const i = y*width+x;
+        if (!ink[i] && pixels.data[i*4+2] > 130) background++;
+        area++;
+      }
+    }
+  }
+  const busy = Boolean(tilt || mixed) || background > area*0.02;
+  function renderCanvas(target, highContrast) {
+    const crop = document.createElement('canvas');
+    crop.width = w;
+    crop.height = h;
+    const write = crop.getContext('2d');
+    const patch = write.createImageData(w,h);
+    // Keep the blue channel's antialiasing. On bright backgrounds blank
+    // the space around each line to exclude the inventory and hotkeys.
+    for (let y=0; y<h; y++) {
+      const row = highContrast && lines.find(line => Math.abs(y+top-line.cy) < pitch*0.47);
+      for (let x=0; x<w; x++) {
+        const pos = ((y+top)*width+x+left)*4;
+        const blue = mixed ? Math.max(pixels.data[pos],pixels.data[pos+1],pixels.data[pos+2]) :
+          pixels.data[pos+2];
+        let value = (blue-20)*1.24;
+        if (highContrast) {
+          const onLine = row && x+left >= row.left-0.23*pitch && x+left < row.right+0.23*pitch;
+          value = onLine ? (blue-100)*1.65 : 0;
+        }
+        const i = (y*w+x)*4;
+        patch.data[i] = patch.data[i+1] = patch.data[i+2] = 255-value;
+        patch.data[i+3] = 255;
+      }
+    }
+    if (!highContrast) openSlashedZeros(patch,lines,top,pitch);
+    write.putImageData(patch,0,0);
+    const out = document.createElement('canvas');
+    const s = Math.min(6,target/pitch);
+    out.width = Math.round(w*s)+2*margin;
+    out.height = Math.round(h*s)+2*margin;
+    const draw = out.getContext('2d');
+    draw.fillStyle = 'white';
+    draw.fillRect(0,0,out.width,out.height);
+    draw.imageSmoothingQuality = 'high';
+    draw.drawImage(crop,margin,margin,w*s,h*s);
+    return out;
+  }
+
+  const small = pitch < 18;
+  return {
+    canvas:renderCanvas(small ? 48 : 54, Boolean(tilt)),
+    comparison:renderCanvas(small || busy ? 54 : 48, busy && !tilt),
+    tieBreak:() => renderCanvas(46, false),
+    lines, adaptive:true
+  };
+}
+
+function prepareLegacyTooltip(source,ctx,pixels,lines) {
+  const {width,height} = pixels;
+  const h = lines[0].bottom - lines[0].top;
+  const left = Math.max(0, Math.min(...lines.map(row => row.left)) - h);
+  const right = Math.min(width, Math.max(...lines.map(row => row.right)) + h);
+  const small = width <= 1.4 * (right - left) && lines[0].top < (right - left);
+  const top = small ? 0 : Math.max(0, lines[0].top - Math.ceil(h / 2));
+  const bottom = Math.min(height, lines.at(-1).bottom + Math.ceil(h / 2));
+  // Target ~30 pixels per capital using the baseline spacing rather than
+  // individual glyph heights, which vary with antialiasing.
+  const pitch = (lines.at(-1).top - lines[0].top) / (lines.length-1);
+  const scale = Math.min(4, Math.max(1, 48 / pitch));
+  const margin = 24;
+  const cropWidth = right - left, cropHeight = bottom - top;
+  if ((cropWidth*scale + 2*margin) * (cropHeight*scale + 2*margin) > 4000000) return null;
+  const patch = ctx.getImageData(left, top, cropWidth, cropHeight);
+
+  function renderCanvas(boostContrast, enhanceSigns = true) {
+    const out = document.createElement('canvas');
+    out.width = cropWidth*scale + 2*margin;
+    out.height = cropHeight*scale + 2*margin;
+    for (let y=top; y<bottom; y++) {
+      for (let x=left; x<right; x++) {
+        const blue = pixels.data[(y*width + x)*4 + 2];
+        const value = 255 - (boostContrast ? (blue - 20) * 255 / 180 : blue);
+        const i = ((y-top)*cropWidth + x-left)*4;
+        patch.data[i] = patch.data[i+1] = patch.data[i+2] = value;
+      }
+    }
+    ctx.putImageData(patch, left, top);
+    const draw = out.getContext('2d');
+    draw.fillStyle = 'white';
+    draw.fillRect(0, 0, out.width, out.height);
+    draw.imageSmoothingQuality = 'high';
+    draw.drawImage(source, left, top, right-left, bottom-top, margin, margin,
+      (right-left)*scale, (bottom-top)*scale);
+    if (!enhanceSigns) return out;
+    for (const {signs} of lines) {
+      for (const {x,y,size} of signs) {
+        const cx = margin + (x-left)*scale, cy = margin + (y-top)*scale;
+        const unit = size * scale;
+        draw.fillStyle = 'white';
+        draw.fillRect(cx-unit, cy-unit, 1.8*unit, 2*unit);
+        draw.fillStyle = 'black';
+        draw.fillRect(cx-0.6*unit, cy-0.13*unit, 1.2*unit, 0.26*unit);
+        draw.fillRect(cx-0.13*unit, cy-0.6*unit, 0.26*unit, 1.2*unit);
+      }
+    }
+    return out;
+  }
+
+  return {
+    canvas:renderCanvas(true),
+    comparison:renderCanvas(false),
+    tieBreak:small ? null : () => renderCanvas(false,false),
+    lines:lines.map(row => ({
+      y: margin + ((row.top + row.bottom)/2 - top)*scale,
+      stem: row.signs.some(sign => sign.singleStem && sign.x-row.left < h)
+    }))
+  };
+}
+
+// The legacy 5 has a broad flat cap and a vertical left edge. The 6 has
+// a narrow diagonal stroke starting on the right. Only use this evidence
+// on isolated glyphs in the original OCR pass, never on manual input.
+function flatToppedFive({width, height, data}) {
+  if (height < 18 || width < height*0.48 || width > height*0.88) return false;
+  function ink(x0, y0, x1, y1) {
+    let total = 0, count = 0;
+    for (let y=y0; y<=y1; y++) {
+      for (let x=x0; x<=x1; x++) {
+        const i = Math.round((height-1)*y/20)*width + Math.round((width-1)*x/20);
+        total += 255-data[4*i];
+        count++;
+      }
+    }
+    return total/count;
+  }
+  const left = ink(4,2,7,5), right = ink(12,2,15,5);
+  const stem = ink(6,5,8,7), gap = ink(11,5,14,7);
+  return Math.min(left,right) > 85 && left > 0.8*right && left <= 2*right && stem > 1.2*gap;
+}
+
+function readLegacyDigits(text, line, canvas) {
+  if (!canvas || !line.words || !text.includes('6')) return text;
+  let offset = 0;
+  const chars = text.split('');
+  for (const word of line.words) {
+    const start = text.indexOf(word.text,offset);
+    if (start < 0) return text;
+    offset = start + word.text.length;
+    const symbols = word.symbols;
+    if (!symbols || symbols.map(s => s.text).join('') !== word.text) continue;
+    for (const [j, symbol] of symbols.entries()) {
+      if (symbol.text !== '6' || !symbol.bbox) continue;
+      const {x0,y0,x1,y1} = symbol.bbox;
+      // Merged or overlapping boxes cannot identify a single digit.
+      if (symbols[j-1]?.bbox?.x1 > x0+2 || symbols[j+1]?.bbox?.x0 < x1-2 ||
+          x1 <= x0 || y1 <= y0) continue;
+      const patch = canvas.getContext('2d').getImageData(x0,y0,x1-x0,y1-y0);
+      if (flatToppedFive(patch)) chars[start+j] = '5';
+    }
+  }
+  return chars.join('');
+}
+
+// OCR sometimes returns both "0" and "O" for the very same printed
+// glyph. Only collapse the pair when their symbol boxes overlap on both
+// axes and the word is a number. Real consecutive zeros have separate boxes.
+function removeOverlappingZeros(text, line) {
+  if (!/[0OQ@®Ø]{2}/i.test(text)) return text;
+  let offset = 0, result = '';
+  for (const word of line.words || []) {
+    const start = text.indexOf(word.text,offset);
+    if (start < 0) return text;
+    result += text.slice(offset,start);
+    offset = start + word.text.length;
+    const symbols = word.symbols;
+    if (!/^[+#*]?[0-9OQ@®ØI|\[\]]+%?$/i.test(word.text) ||
+        !symbols || symbols.map(s => s.text).join('') !== word.text) {
+      result += word.text;
+      continue;
+    }
+    const overlaps = (a,b,c,d) => {
+      const length = Math.min(b-a,d-c);
+      return length > 0 && Math.min(b,d)-Math.max(a,c) >= length*0.75;
+    };
+    let previous;
+    for (const symbol of symbols) {
+      const a = previous?.bbox, b = symbol.bbox;
+      if (a && b && /^[0OQ@®Ø]{2}$/i.test(previous.text+symbol.text) &&
+          overlaps(a.x0,a.x1,b.x0,b.x1) && overlaps(a.y0,a.y1,b.y0,b.y1)) {
+        result = result.slice(0,-1) + '0';
+        continue;
+      }
+      result += symbol.text;
+      previous = symbol;
+    }
+  }
+  return result + text.slice(offset);
+}
+
+function readTooltip(data, tooltip, canvas = tooltip?.canvas) {
+  const raw = data.text.trim();
+  if (!tooltip || !data.lines?.length) return raw;
+  const lines = raw.split('\n');
+  if (lines.filter(s => s.trim()).length !== data.lines.length) return raw;
+  let index = 0;
+  return lines.map(text => {
+    if (!text.trim()) return text;
+    const line = data.lines[index++];
+    if (tooltip.adaptive) {
+      const corrected = removeOverlappingZeros(text, line);
+      if (corrected !== text) tooltip.checkedZero = true;
+      if (tooltip.lines?.length === data.lines.length && tooltip.lines[index-1].leadingCross) {
+        return corrected.replace(/^-{1,2} *(?=\d)/, '+');
+      }
+      return corrected;
+    }
+    const corrected = readLegacyDigits(text,line,canvas);
+    if (corrected !== text) tooltip.checkedFive = true;
+    const box = line.bbox;
+    // A lone 1 is a single upright stroke. Recover it only when the image
+    // and the recognized line agree on its position.
+    if (!box || !tooltip.lines.some(row => row.stem && row.y >= box.y0 && row.y < box.y1)) return corrected;
+    return corrected.replace(/^\+ *[I!|]? +(?=T[OE®&] +[A-Z])/i, '+1 ');
+  }).join('\n');
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = { findBonusLines, readTooltip, findTextBlocks, hasItemGrid, openSlashedZeros, flatToppedFive };
+}
