@@ -25,6 +25,21 @@ Dans cette police, le 5 a un trait horizontal en haut. Comparer le dernier chiff
 
 Les dégâts renvoyés et le rayon lumineux apparaissent dans **Effets hors barème**. Les prérequis, la durabilité et la défense de base sont exclus du calcul.
 
+## Exemple Howltusk
+
+Sur l’infobulle testée, les sept effets sont reconnus. Trois entrent dans le tableau.
+
+| Bonus | Valeur | Corps à corps | Lanceur de sorts |
+|---|---:|---:|---:|
+| Défense améliorée | +80 % | 160 | 80 |
+| Dextérité | +5 | 20 | 0 |
+| Maîtrise du lancer | +2 | 24 | 30 |
+| **Total** | | **204** | **110** |
+
+Le calcul applique le coefficient des compétences à la [Maîtrise du lancer](https://classic.battle.net/diablo2exp/skills/barbarian-combatmasteries.shtml). L’avantage en jeu dépend de l’utilisation d’armes de lancer. Les valeurs proviennent du texte lu, indépendamment du nom du casque.
+
+Le détail hors barème affiche la fuite du monstre touché (25 %), le recul, la réduction des dégâts magiques (2) et la récupération de mana selon les dégâts subis (35 %). Ces deux derniers effets n’augmentent ni la réduction des dégâts physiques ni la réserve de mana.
+
 ## Interprétation
 
 Chaque ligne vaut la valeur détectée multipliée par le poids du profil. Les coefficients et les seuils sont définis dans `scoring.js`. Les bonus de poids nul restent visibles. Le calcul retient le premier bonus reconnu de chaque catégorie et le minimum des plages de dégâts. Il additionne les résistances élémentaires et compte une seule fois la résistance globale.
@@ -39,6 +54,8 @@ Le navigateur repère les lignes de bonus, sélectionne la zone à lire et agran
 
 Deux lectures de la zone sélectionnée sont comparées à des tailles ou contrastes différents. L’application peut privilégier une lecture plus complète ou en demander une troisième pour départager les chiffres. Le choix reste indépendant du profil. **Agrandir la zone de lecture** permet de vérifier les nombres. **Détails de lecture** donne les textes bruts et les bonus retenus.
 
+Lorsque chaque ligne de l’image correspond à une ligne de texte, **Lignes à vérifier** signale les effets que l’application n’a pas compris. Cliquer sur une ligne sélectionne son texte dans l’éditeur. Le score et la liste se mettent à jour pendant la correction.
+
 Les corrections de forme, comme la distinction du 5 et du 6 dans la police classique, utilisent les pixels de l’image. Elles ne s’appliquent pas à une valeur numérique saisie au clavier. Une alerte signale les désaccords ou les lignes absentes du tableau. Plusieurs lectures peuvent faire la même erreur. Recadrer sans changer la résolution aide à préserver la forme des chiffres.
 
 Le navigateur charge Tesseract.js 5.1.1 à la demande depuis jsDelivr, avec le moteur WebAssembly et les données de langue anglaises et françaises. La reconnaissance s’exécute localement. L’application n’envoie pas la capture à un serveur. Prévoir une connexion pour le téléchargement des ressources. La saisie manuelle fonctionne hors ligne.
@@ -47,7 +64,7 @@ Le navigateur charge Tesseract.js 5.1.1 à la demande depuis jsDelivr, avec le m
 
 Avec Node.js 20 ou plus récent, lancer `npm test` depuis la racine du dépôt. Aucune dépendance à installer. Les tests appellent le même calcul que la page et couvrent les 27 catégories de bonus pour les deux profils.
 
-Pour le test complet de la capture Stone Buckle, avec accès Internet, exécuter les commandes suivantes depuis le dossier du projet.
+Pour tester la lecture d’images avec accès Internet, exécuter les commandes suivantes depuis le dossier du projet.
 
 ```sh
 npm ci
@@ -55,7 +72,7 @@ npx playwright install chromium webkit
 npm run test:ocr
 ```
 
-Le test importe le PNG seul et dans un cadre de 1 080 × 850 pixels dans Chromium et WebKit, vérifie les cinq lignes, les deux effets hors barème, le changement de profil et les modifications manuelles de l’endurance et du score d’attaque. Playwright n’est utilisé que pour les tests.
+Dans Chromium et WebKit, le test importe le PNG de Stone Buckle seul et dans un cadre de 1 080 × 850 pixels. Il vérifie les cinq lignes, les deux effets hors barème, le changement de profil et les modifications manuelles de l’endurance et du score d’attaque. Il génère aussi une image des sept lignes de Howltusk pour vérifier les deux scores, la correction d’une ligne mal lue et l’affichage sur écran étroit. Playwright n’est utilisé que pour les tests.
 
 Pour vérifier la lecture dans le navigateur, importer une image contenant les trois lignes suivantes.
 

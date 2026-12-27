@@ -8,11 +8,42 @@ const format = value => value.toLocaleString('fr-FR');
 let original = '';
 let verification = '';
 let tieBreak = '';
+let detectedLines = 0;
 let currentJob;
 let engine;
 
+// Only map lines back to the editor when OCR produced one line per
+// detected bonus. A legacy tooltip may also include the title and requirements.
+function showLinesToCheck(effectCount) {
+  const review = byId('review');
+  const list = byId('reviewLines');
+  review.hidden = true;
+  list.replaceChildren();
+  if (!detectedLines || effectCount >= detectedLines) return;
+  const lines = [...input.value.matchAll(/[^\n]+/g)].filter(m => m[0].trim());
+  if (lines.length !== detectedLines) return;
+  for (const match of lines) {
+    const [line] = match;
+    const {index} = match;
+    const item = scoreItem(line);
+    if (item.effectCount || item.variable.length) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = line;
+    button.onclick = () => {
+      input.focus();
+      input.setSelectionRange(index, index + line.length);
+    };
+    list.append(button);
+  }
+  if (list.childElementCount) {
+    byId('reviewSummary').textContent = 'Lignes à vérifier (' + list.childElementCount + ')';
+    review.hidden = false;
+  }
+}
+
 function render() {
-  const {normalized, stats, resistances, variable, notes, contributions, unweighted, score, summary} = scoreItem(input.value, byId('archetype').value);
+  const {normalized, stats, resistances, variable, notes, contributions, unweighted, effectCount, score, summary} = scoreItem(input.value, byId('archetype').value);
   byId('example').hidden = Boolean(input.value || preview.hasAttribute('src'));
   const table = byId('detailsTable');
   const body = table.tBodies[0];
@@ -34,11 +65,17 @@ function render() {
   byId('scoreNotes').hidden = !notes.length;
   byId('scoreNotes').textContent = notes.join(' ');
   byId('unweighted').hidden = !unweighted.length;
-  byId('otherEffects').textContent = unweighted.join(' · ');
+  byId('otherEffects').replaceChildren(...unweighted.map(label => {
+    const effect = document.createElement('li');
+    effect.textContent = label;
+    return effect;
+  }));
+  showLinesToCheck(effectCount);
   byId('result').textContent = table.hidden ? '—' : format(score) + ' pts';
   const evaluation = byId('evaluation');
   evaluation.className = table.hidden ? '' : summary.className;
   evaluation.textContent = !table.hidden ? summary.message :
+    unweighted.length ? 'Les effets reconnus sont hors barème pour les deux profils.' :
     input.value.trim() ? 'Aucun bonus du barème reconnu. Vérifie le texte et les valeurs.' :
     'Ajoute une capture ou saisis les bonus de ton objet.';
   byId('debugLog').textContent = [
@@ -82,6 +119,12 @@ function compareReadings(first, second, lineCount) {
 function preferAlternate(first, second, expectedLines) {
   const count = second.normalized.split('\n').filter(line => line.trim()).length;
   if (count !== expectedLines) return false;
+  // An extra unweighted effect can explain a missing line without changing
+  // the score. Only take it if the entire first reading is preserved.
+  if (second.scoredLines === first.scoredLines) {
+    return second.effectCount > first.effectCount && second.effectCount <= expectedLines &&
+      preservesValues(first, second) && first.variable.every(range => second.variable.includes(range));
+  }
   return second.scoredLines > first.scoredLines && second.scoredLines <= expectedLines &&
     first.contributions.every(({key}) => second.stats[key] > 0);
 }
@@ -115,6 +158,8 @@ function resetSelection() {
   preview.removeAttribute('src');
   preview.hidden = true;
   original = verification = tieBreak = input.value = '';
+  detectedLines = 0;
+  byId('review').open = false;
   byId('magnifier').hidden = true;
   byId('magnifier').open = false;
   byId('ocrView').replaceChildren();
@@ -246,7 +291,8 @@ async function processImageBlob(file) {
         if (useAlternate) {
           text = alternate;
           tooltip.canvas = tooltip.comparison;
-          warning = 'Seconde lecture retenue. ' + (warning || 'Vérifie les bonus sur la capture.');
+          const remaining = compareReadings(second, first, count);
+          warning = remaining ? 'Seconde lecture retenue. ' + remaining : '';
         }
       } else {
         warning = 'Seconde lecture indisponible. Vérifie les chiffres sur la capture.';
@@ -256,6 +302,7 @@ async function processImageBlob(file) {
       byId('magnifier').hidden = false;
     }
     original = data.text.trim();
+    detectedLines = tooltip?.lines.length || 0;
     const item = scoreItem(text);
     if (text && !item.contributions.length && !item.unweighted.length && !item.variable.length) {
       warning = 'Aucun bonus reconnu. Recadre l’infobulle ou saisis le texte.';
@@ -272,7 +319,11 @@ async function processImageBlob(file) {
     }
     input.value = text;
     input.rows = Math.min(16, Math.max(7, input.value.split('\n').length));
-    statusMessage(text ? 'Lecture terminée. ' + (warning || 'Vérifie les valeurs dans le tableau.') :
+    const complete = item.effectCount > 1 && item.effectCount === detectedLines;
+    const overview = complete ? item.effectCount + ' effets reconnus' +
+      (item.unweighted.length ? ', dont ' + item.unweighted.length + ' hors barème.' : '.') :
+      'Vérifie les valeurs dans le tableau.';
+    statusMessage(text ? 'Lecture terminée. ' + (warning || overview) :
       'Aucun texte détecté. Recadre la capture ou saisis les bonus.', !text);
     if (text && warning) byId('status').className = 'warning';
     render();

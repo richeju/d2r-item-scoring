@@ -24,6 +24,14 @@ p,footer { color:var(--muted); font-size:.92rem }
 #magnifier { margin:0 0 1rem }
 #ocrView canvas { display:block; width:100%; margin-top:.6rem; border-radius:6px }
 #status.warning,#variable,#scoreNotes { color:var(--gold) }
+#unweighted { font-size:.92rem; margin-top:1rem }
+#otherEffects { padding-left:1.15rem; margin:.4rem 0 0; color:var(--muted) }
+#otherEffects li { margin-block:.18rem }
+#otherEffects li::marker { color:var(--gold) }
+#review { margin-bottom:.7rem }
+#review p { margin:.4rem 0 }
+#reviewLines { display:grid; gap:.3rem; grid-template-columns:minmax(0,1fr) }
+#reviewLines button { text-align:left; overflow-wrap:anywhere; padding:.45rem .65rem }
 img { max-width:100%; max-height:330px; margin-top:.8rem }
 textarea { width:100%; min-height:180px; margin:.6rem 0; resize:vertical; font-size:1rem }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted) }

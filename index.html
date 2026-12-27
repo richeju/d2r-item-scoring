@@ -36,6 +36,11 @@
       </details>
       <div class="line"><label for="ocrInput">Texte de l’objet</label><button id="example">Voir un exemple</button></div>
       <textarea id="ocrInput" spellcheck="false" placeholder="Saisis ou corrige les bonus en français ou en anglais, un par ligne."></textarea>
+      <details id="review" hidden>
+        <summary id="reviewSummary">Lignes à vérifier</summary>
+        <p>Ces lignes ne sont pas reconnues. Sélectionne une ligne pour la corriger dans le texte.</p>
+        <div id="reviewLines"></div>
+      </details>
       <details><summary>Détails de lecture</summary><pre id="debugLog"></pre></details>
     </section>
     <section>
@@ -51,10 +56,14 @@
       <p id="resistanceBreakdown" hidden></p>
       <p id="variable" role="status" hidden></p>
       <p id="scoreNotes" hidden></p>
-      <p id="unweighted" hidden><strong>Effets hors barème</strong><br><span id="otherEffects"></span></p>
+      <div id="unweighted" hidden>
+        <strong id="effectsTitle">Effets hors barème</strong>
+        <ul id="otherEffects" aria-labelledby="effectsTitle"></ul>
+      </div>
       <p>Chaque valeur est multipliée par le poids du profil. Le score s’actualise à chaque modification.</p>
       <details><summary>Comment lire le score ?</summary>
         <p>Seuls les bonus reconnus dans le tableau comptent. Un poids nul indique un bonus ignoré pour ce profil. Pour les autres bonus que les résistances, seule la première valeur de chaque catégorie est retenue. Les résistances individuelles s’additionnent et le bonus global compte une fois. Pour une plage de dégâts, le calcul retient le minimum.</p>
+        <p>Les effets hors barème n’ajoutent aucun point dans les deux profils. Par exemple, récupérer du mana en subissant des dégâts n’augmente pas la réserve de mana.</p>
         <p>Compare de préférence des objets du même emplacement. Ce score ne tient pas compte des paliers de vitesse, des synergies ou de la valeur d’échange.</p>
       </details>
     </section>
