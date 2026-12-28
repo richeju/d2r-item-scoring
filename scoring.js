@@ -390,8 +390,12 @@ function readItem(raw, heading = '') {
   // separately without parsing requirements or header text as bonuses.
   const withHeader = heading ? normalized+'\n'+normalizeText(heading) : normalized;
   for (const line of withHeader.split('\n')) {
-    if (!/(?:HAN[DP] DAMAGE|THROW(?:ING)? DAMAGE|DEGATS (?:A (?:UNE|DEUX|1|2) MAINS?|DE JET|DE LANCER))/.test(line)) continue;
-    const ends = line.match(/\b(\d+(?:-\d+)?) *(?:TO|A) *(\d+(?:-\d+)?)\b/);
+    const label = line.match(/HAN[DP] DAMAGE|THROW(?:ING)? DAMAGE|DEGATS (?:A (?:UNE|DEUX|1|2) MAINS?|DE JET|DE LANCER)/);
+    if (!label) continue;
+    // Start at the label. Skipping an unreadable leading digit can turn
+    // "[74-179" into a second, spurious range beside a clear "174-179".
+    const values = line.slice(label.index+label[0].length);
+    const ends = values.match(/^ *[:.]? *(\d+(?:-\d+)?) *(?:TO|A) *(\d+(?:-\d+)?)\b/);
     if (!ends) continue;
     for (const range of ends.slice(1)) {
       const [min,max] = range.split('-').map(Number);
