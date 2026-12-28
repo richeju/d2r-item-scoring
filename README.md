@@ -57,7 +57,7 @@ La plage physique de l’arme donne les dégâts moyens par coup. Saisir **Attaq
 
 Le calcul utilise les dégâts affichés de l’arme une seule fois. Il exclut alors les pourcentages de dégâts augmentés et les dégâts physiques déjà intégrés à sa plage. Le modificateur fixe `Damage +X` est ajouté à la moyenne, comme sur Grief. Quand la cadence finale est connue, la vitesse d’attaque ne rapporte pas de points séparés. [Calcul des dégâts sur arme](https://d2runewizard.com/articles/mechanics/damage-calculation) et [modificateur Damage +](https://www.theamazonbasin.com/wiki/index.php/Damage_%2B)
 
-Sans plage physique, seuls les bonus sont évalués. Une plage de dégâts ajoutés utilise sa moyenne. Un bonus sur le minimum ou le maximum seul contribue pour moitié. Les éléments sont évalués séparément. La cadence ne multiplie pas le poison. L’indication par seconde couvre la composante physique de l’arme avant les compétences, les chances de toucher et les défenses adverses.
+Sans plage physique, seuls les bonus sont évalués. Une plage de dégâts ajoutés utilise sa moyenne. Si les bonus aux dégâts minimum et maximum sont sur des lignes distinctes, chacun contribue pour moitié. Par exemple, +2 au minimum et +6 au maximum ajoutent en moyenne 4 dégâts. Les éléments sont évalués séparément. La cadence ne multiplie pas le poison. L’indication par seconde couvre la composante physique de l’arme avant les compétences, les chances de toucher et les défenses adverses.
 
 ## Quatre exemples
 
@@ -81,7 +81,9 @@ La lecture d’image s’effectue localement dans le navigateur. Tesseract.js 5.
 
 Le navigateur cherche les lignes de bonus, les agrandit et redresse les photos légèrement inclinées ou tournées. Deux lectures à des tailles ou contrastes différents peuvent être départagées par une troisième. Le choix est indépendant du profil. L’en-tête est traité séparément pour empêcher les prérequis, la durabilité ou le texte autour de la capture d’ajouter des points. Sur les infobulles courtes, le cadrage se resserre si l’inventaire est trop lumineux. Si cette lecture échoue, l’application recherche aussi le type de l’objet dans le texte principal.
 
-Quand il manque encore des lignes sur une petite infobulle, l’application masque les bords de l’inventaire et agrandit chaque ligne avec un facteur entier. Elle ne retient cette nouvelle lecture que si elle couvre les lignes détectées et si une seconde passe à un autre contraste confirme le texte normalisé. Les contrôles de forme aident à distinguer les chiffres 3 et 8, 5 et 6, y compris dans la plage physique d’une arme.
+Sur une petite infobulle, l’application peut isoler les lignes de bonus et les relire à plusieurs contrastes. Deux de ces lectures doivent s’accorder sur les bonus avant de remplacer le résultat initial. Les contrôles de forme aident à distinguer les chiffres 3 et 8, 5 et 6 et à compter les 1 et les 0 consécutifs. Pour les armes de lancer, vérifier les deux plages de dégâts, en main et au lancer.
+
+Si une image réunit plusieurs infobulles, recadrer chaque objet séparément. Lorsque l’application détecte plusieurs groupes distincts, elle demande un recadrage et laisse la note vide. Sur une fiche de catalogue, une plage comme `+(180–220) %` indique plusieurs jets possibles. La lecture la signale et laisse ce bonus de côté. En revanche, `Ajoute 1 à 50 points de dégâts de foudre` décrit les dégâts d’un même objet.
 
 **Agrandir la zone de lecture**, **Détails de lecture** et **Lignes à vérifier** aident à comparer les résultats à l’image. Plusieurs lectures peuvent faire la même erreur. Vérifier les chiffres, la classe et l’emplacement. Pour une plage de valeurs possibles sur une fiche de catalogue, entrer le jet exact.
 
@@ -89,7 +91,7 @@ La majorité des catégories gardent la première valeur reconnue. Le calcul ne 
 
 ## Vérification
 
-Avec Node.js 20 ou plus récent, lancer `npm test` sans installation. La suite vérifie le calcul, les seuils, les cas limites de lecture et les notes attendues sur les quatre profils. Les [100 références publiques](tests/series.json) et [9 cas particuliers](tests/special.json) incluent des transcriptions simplifiées pour rejouer le barème hors ligne. Les champs `expected` conservent les valeurs brutes du premier relevé. Les transcriptions précisent entre autres les éléments des résistances, les bornes des dégâts et les unités.
+Avec Node.js 20 ou plus récent, lancer `npm test` sans installation. La suite vérifie le calcul, les seuils, les cas limites de lecture et les notes attendues sur les quatre profils. Les [100 références publiques](tests/series.json), les [9 cas particuliers](tests/special.json) et le [lot complémentaire](tests/extra.json) incluent des transcriptions simplifiées pour rejouer le barème hors ligne. Les champs `expected` conservent les valeurs brutes du relevé. Les transcriptions précisent entre autres les éléments des résistances, les bornes des dégâts et les unités.
 
 Pour les tests en navigateur, installer Playwright et ses deux moteurs.
 
@@ -113,6 +115,8 @@ npm run test:series -- --download
 npm run test:series -- --webkit
 npm run test:series -- --special --download
 npm run test:series -- --special --webkit
+npm run test:series -- --extra --download
+npm run test:series -- --extra --webkit
 ```
 
 Les images de tiers restent hors du dépôt. Le téléchargement est facultatif. Les URL publiques peuvent expirer. Les fichiers sont vérifiés par leur empreinte SHA-256, puis réutilisés depuis `tests/.cache/`. Un fichier absent ou modifié compte comme non vérifié et fait échouer la commande. Pour choisir une copie locale ou un sous-ensemble, utiliser par exemple la commande suivante.
@@ -123,4 +127,6 @@ npm run test:series -- --images /chemin/vers/mes-captures jht0.jpg finalh0.png e
 
 Le lot principal comporte 26 infobulles en français et 74 en anglais. Pour chaque capture, le test laisse l’emplacement en mode automatique et les champs de dégâts vides. Il compare les 436 valeurs brutes, les détails utiles au calcul, les notes et les tableaux affichés. Un emplacement attendu ou une plage physique manquante ou erronée suffit à faire échouer le contrôle. Les neuf cas particuliers couvrent les images sans bonus, les planches de plusieurs objets, les valeurs variables et un véritable 6.
 
-Ces images servent à suivre les régressions. La distribution des notes dépend des objets choisis et ne prédit ni la qualité d’une future capture ni la valeur réelle d’un équipement.
+Le lot complémentaire couvre 36 captures de jeu, une fiche à valeurs fixes et 3 montages issus d’une série de 182 images publiques. Il teste notamment les compétences en français, les bonus contre des cibles particulières, les photos et les armes de lancer. Pour ces objets, la vérification hors ligne utilise directement l’en-tête transcrit pour retrouver l’emplacement et les dégâts.
+
+Ces images servent à suivre les régressions. Elles ont été sélectionnées pendant le développement. Le taux de réussite sur ces cas ne prédit ni la qualité d’une future lecture ni la valeur réelle d’un équipement.

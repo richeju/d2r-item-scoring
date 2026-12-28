@@ -3,10 +3,10 @@
 // Localise centred lines of blue bonuses. Inventory icons and isolated
 // defence / damage numbers must not expand the crop to the full screen.
 function findTextBlocks({data, width, height}, {
-  strict = false, mixed = false, x0 = 0, x1 = width, y0 = 0, y1 = height
+  strict = false, mixed = false, narrow = false, pale = false, x0 = 0, x1 = width, y0 = 0, y1 = height
 } = {}) {
   const ink = new Uint8Array(width * height);
-  const minPixels = Math.max(2, Math.floor((x1-x0)*0.012));
+  const minPixels = Math.max(2, Math.floor((x1-x0)*(pale ? 0.03 : narrow ? 0.006 : 0.012)));
   let blueCount = 0;
   const bands = [];
   let band;
@@ -17,6 +17,10 @@ function findTextBlocks({data, width, height}, {
       const r = data[4*index], g = data[4*index + 1], b = data[4*index + 2];
       if (mixed) {
         if (Math.max(r,g,b) < 162) continue;
+      } else if (narrow) {
+        if (b < 125 || b-Math.max(r,g) < 30 || Math.abs(r-g) > 18) continue;
+      } else if (pale) {
+        if (b < 105 || b-Math.max(r,g) < 22 || Math.abs(r-g) > 65) continue;
       } else {
         if (b < (strict ? 140 : 96) || b-Math.max(r,g) < (strict ? 54 : 26) ||
             Math.abs(r-g) > (strict ? 44 : 40)) continue;
@@ -134,7 +138,56 @@ function findPlusSigns(ink, width, {left, top, right, bottom}) {
       signs.push({x,y,size,singleStem});
     }
   }
-  return {signs, leadingCross};
+  return {signs, leadingCross, numberShape:readNarrowNumber(glyphs,h)};
+}
+
+// In the modern font a 1 is a narrow upright stem and Ø can produce
+// two OCR symbols. Use the actual number of separated glyphs, only
+// for a run made of stems and round zeroes immediately after a cross.
+function readNarrowNumber(glyphs,h) {
+  if (h < 8) return null;
+  for (const [i,g] of glyphs.entries()) {
+    const side = g.bottom-g.top;
+    if (side < h*0.4 || side > h*0.64 || Math.abs(g.right-g.left-side) > side*0.3) continue;
+    if (i && (glyphs.length-i > 6 || g.left-glyphs[i-1].right < h*0.6)) continue;
+    let shape = '';
+    for (let k=i+1; k<glyphs.length && k<=i+5; k++) {
+      const current = glyphs[k];
+      const height = current.bottom-current.top;
+      if (current.left-glyphs[k-1].right > h*0.72 || height < h*0.8) break;
+      const ratio = (current.right-current.left)/height;
+      // The trailing percent sign can be as broad as a slashed zero.
+      if (ratio < 0.36) shape += '1';
+      else if (ratio >= 0.89 && ratio <= 1.32) shape += '0';
+      else break;
+      const next = glyphs[k+1];
+      if (!next || next.left-current.right > h*0.72) {
+        if (shape.startsWith('1') && shape.length > 1) return {shape,suffix:!next};
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+function checkNarrowNumber(text, numberShape) {
+  if (!numberShape) return text;
+  const {shape,suffix} = numberShape;
+  const pattern = suffix ? /([*+#]+) *([10IOJ|[\]@®Ø]+9?)(%)$/i :
+    /^([*+#]+) *([10IOJ|[\]@®Ø]+9?)(%?)(?= )/i;
+  return text.replace(pattern, (match,sign,digits,unit) => {
+    const expected = unit ? shape.slice(0,-1) : shape;
+    if (unit && !shape.endsWith('0')) return match;
+    const seen = digits.toUpperCase().replace(/[IJ|[\]]/g,'1').replace(/[O@®Ø]/g,'0');
+    // Keep valid readings, including 19 and 109. Only account for a
+    // missing or duplicate stroke, or a zero split into two characters.
+    const duplicated = (long,short) => long.length === short.length+1 &&
+      [...long].some((c,i) => c === long[i+1] && long.slice(0,i)+long.slice(i+1) === short);
+    if (expected.length < 2 || (seen === expected && !/J/i.test(digits))) return match;
+    if (seen !== expected && !duplicated(seen,expected) && !duplicated(expected,seen) &&
+        !(seen === expected+'9' && expected.endsWith('0'))) return match;
+    return '+'+expected+unit;
+  });
 }
 
 // A small camera tilt can merge several long lines into one blue band.
@@ -284,6 +337,80 @@ function hasItemGrid(blocks) {
   });
 }
 
+// On a wide montage the rows of two cards can overlap vertically. Check
+// the outer columns independently. Each must contain a complete group
+// with its own centre and margins, not just half of a long line.
+function hasSeparateColumns(pixels) {
+  const {width,height} = pixels;
+  if (width < height*1.1) return false;
+  const span = Math.floor(width/3);
+  const column = x0 => {
+    const x1 = x0+span;
+    const {blocks} = findTextBlocks(pixels,{x0,x1});
+    return blocks.filter(group => group.length >= 3 && group.filter(line =>
+      Math.abs(line.cx-group[0].cx) < line.h && line.w > 6*line.h &&
+      line.left > x0+2 && line.right < x1-2).length >= 3);
+  };
+  const left = column(0);
+  if (!left.length) return false;
+  return column(width-span).some(([b]) => left.some(([a]) =>
+    Math.min(a.h,b.h) >= Math.max(a.h,b.h)*0.6 && b.cx-a.cx > 0.48*width));
+}
+
+// Blue digits beside white requirements can look like a second card.
+// In a bonus block, most lines contain blue ink across the text itself.
+function mostlyHeader(block, pixels, ink) {
+  const {width,data} = pixels;
+  return block.filter(line => {
+    let blue = 0, white = 0;
+    for (let y=line.top; y<line.bottom; y++) {
+      for (let x=line.left; x<line.right; x++) {
+        const i = y*width+x;
+        if (ink[i]) blue++;
+        if (Math.min(data[i*4],data[i*4+1],data[i*4+2]) > 135) white++;
+      }
+    }
+    return blue < 0.14*line.w*line.h && white > 0.2*blue;
+  }).length > block.length/2;
+}
+
+function centeredRows(lines) {
+  if (lines.length < 2) return false;
+  const first = lines[0];
+  return lines.filter(row => Math.abs(row.cx-first.cx) < first.h &&
+    row.h >= first.h*0.55 && row.h <= first.h*1.6 && row.w >= 4*row.h).length >= 2*lines.length/3;
+}
+
+// On large photos the blue belt, gloves or mana globe outside the
+// tooltip can fuse several rows. Search within the column of the text.
+// Keep a longer run only if it includes the previously located baselines.
+function extendRows(pixels, detection) {
+  const {width} = pixels;
+  const {lines} = detection;
+  const first = lines[0], last = lines.at(-1);
+  const pitch = (last.cy-first.cy)/(lines.length-1);
+  const cx = lines.map(r => r.cx).sort((a,b) => a-b)[Math.floor(lines.length/2)];
+  const radius = Math.min(width*0.42, Math.max(pitch*8, Math.max(...lines.map(r => r.w))*0.5));
+  const x0 = Math.max(0, Math.floor(cx-radius)), x1 = Math.min(width, Math.ceil(cx+radius));
+  const includes = group => group.length > lines.length && centeredRows(group) &&
+    lines.every(r => group.some(g => Math.abs(r.cy-g.cy) < pitch*0.36 && Math.abs(g.cx-cx) < pitch));
+  if (x1-x0 < width*0.94) {
+    const isolated = findTextBlocks(pixels, {x0,x1,strict:true});
+    if (includes(isolated.lines)) return isolated;
+  }
+  const pale = findTextBlocks(pixels,{pale:true});
+  return includes(pale.lines) ? pale : detection;
+}
+
+// A photo over a bright inventory benefits from a high threshold.
+// For a missing damage line, instead keep faint, narrow digits.
+const detailCrops = {
+  catalogue: {radius:16, rows:12, floor:40, ceiling:175, target:48, integer:true},
+  wide: {radius:11, rows:12, floor:145, ceiling:250, target:58},
+  thin: {radius:11, rows:12, floor:40, ceiling:175, target:48, integer:true},
+  hand: {radius:10, rows:11, floor:45, ceiling:190, target:54}
+};
+
 function prepareHeading(pixels, lines, dense = false, retry = false, tight = false) {
   // The label, item type and weapon damage are above the blue affixes.
   // Read only a few centred lines and never feed them into the bonus parser.
@@ -293,10 +420,12 @@ function prepareHeading(pixels, lines, dense = false, retry = false, tight = fal
   const centre = median(lines.map(row => row.cx));
   const bottom = Math.floor(lines[0].top - 0.12*pitch);
   if (bottom < pitch || pitch < 6) return null;
-  const radius = (tight ? (retry ? 6 : 8) : 9)*pitch;
+  const crop = detailCrops[retry];
+  const radius = (crop?.radius ?? (tight ? (retry ? 6 : 8) : 9))*pitch;
   const left = Math.max(0, Math.floor(centre-radius));
   const right = Math.min(width, Math.ceil(centre+radius));
-  const top = Math.max(0, bottom - Math.ceil((tight ? 3 : 10)*pitch));
+  const rowCount = crop?.rows ?? (tight ? 3 : 10);
+  const top = Math.max(0, bottom - Math.ceil(rowCount*pitch));
   const w = right-left, h = bottom-top;
   const patch = document.createElement('canvas');
   patch.width = w;
@@ -305,8 +434,9 @@ function prepareHeading(pixels, lines, dense = false, retry = false, tight = fal
   const dst = ctx.createImageData(w,h);
   // Dim type names can sit between the gold title and white requirements.
   // The dense legacy font needs a higher threshold to separate digits.
-  const floor = tight ? (retry ? 115 : 90) : retry ? 65 : dense ? 85 : 25;
-  const contrast = retry && !tight ? 1.8 : 255 / ((dense ? 190 : 195)-floor);
+  const floor = crop?.floor ?? (tight ? (retry ? 115 : 90) : retry ? 65 : dense ? 85 : 25);
+  const ceiling = crop?.ceiling ?? (dense ? 190 : 195);
+  const contrast = retry === true && !tight ? 1.8 : 255 / (ceiling-floor);
   let ink = 0;
   for (let y=0; y<h; y++) {
     for (let x=0; x<w; x++) {
@@ -320,14 +450,16 @@ function prepareHeading(pixels, lines, dense = false, retry = false, tight = fal
   if (ink < pitch*pitch*0.25) return null;
   // A short card may have just a title, type and level. If most of the
   // area above it is bright inventory, isolate those rows on the dark card.
-  if (ink > w*h*0.3) return tight ? null : prepareHeading(pixels,lines,dense,retry,true);
-  const rows = Array.from({length:10},(_,i) => ({cy:lines[0].cy-(i+1)*pitch}));
-  if (!retry && !tight) openSlashedZeros(dst,rows,top,pitch);
+  if (ink > w*h*0.3 && !crop) return tight ? null : prepareHeading(pixels,lines,dense,retry,true);
+  const rows = Array.from({length:rowCount},(_,i) => ({cy:lines[0].cy-(i+1)*pitch}));
+  if (!tight && retry !== true && !crop?.integer) openSlashedZeros(dst,rows,top,pitch);
   ctx.putImageData(dst,0,0);
   const out = document.createElement('canvas');
-  const zoom = Math.min(5, (dense ? 56 : 64)/pitch);
+  const target = crop?.target ?? (dense ? 56 : 64);
+  const zoom = Math.min(crop ? 7 : 5, target/pitch);
   // Keep the original pixel grid on the second pass over small digits.
-  const scale = retry && pitch < 18 ? Math.round(zoom) : zoom;
+  const scale = crop?.integer || (retry === true && pitch < 18) ? Math.max(1,Math.round(zoom)) : zoom;
+  if ((w*scale+40)*(h*scale+40) > 4000000) return null;
   out.width = Math.round(w*scale)+40;
   out.height = Math.round(h*scale)+40;
   const draw = out.getContext('2d');
@@ -357,6 +489,9 @@ function prepareTooltip(image, turn = 0) {
   ctx.resetTransform();
   let pixels = ctx.getImageData(0, 0, width, height);
   let detection = findTextBlocks(pixels);
+  if (!turn && detection.blueCount >= width*height*0.008 && hasSeparateColumns(pixels)) {
+    return {multiple:true};
+  }
   // A blue cast on a monitor photo can join adjacent rows into large
   // rectangles. Retry with a stronger colour threshold in this case.
   const lastBlue = detection.lines.at(-1);
@@ -365,13 +500,27 @@ function prepareTooltip(image, turn = 0) {
     return gap >= 0 && gap < 2*lastBlue.h && row.h > 2*lastBlue.h &&
       Math.abs(row.cx-lastBlue.cx) < 2*lastBlue.h;
   });
-  if (merged || detection.blueCount > width*height*0.09) {
+  const original = detection;
+  // A blue gem or another inventory icon can join a few lines to one
+  // another. Recheck fragmented blocks and short runs before rotating.
+  if (merged || detection.blueCount > width*height*0.09 ||
+      (detection.lines.length >= 2 && detection.lines.length <= 4 && width > 400)) {
     const strict = findTextBlocks(pixels,{strict:true});
-    if (strict.lines.length > detection.lines.length) detection = strict;
+    if (strict.lines.length > detection.lines.length && (merged || centeredRows(strict.lines))) detection = strict;
+  }
+  if (!turn && detection.blocks.length > 1 && detection.lines.length >= 2) {
+    const narrow = findTextBlocks(pixels,{narrow:true});
+    if (centeredRows(narrow.lines) && (narrow.lines.length > detection.lines.length ||
+        (!centeredRows(detection.lines) && narrow.lines.length >= 2 &&
+         detection.blocks.slice(1).some(group => group.length >= 2 &&
+           Math.abs(group[0].cy-narrow.lines[0].cy) < narrow.lines[0].h)))) detection = narrow;
+  }
+  if (!turn && detection.lines.length > 2 && detection.blocks.length > 1 && width >= 600) {
+    detection = extendRows(pixels,detection);
   }
   // A phone photo saved on its side has no horizontal block of bonus
   // lines. Only accept the rotation when a full card becomes visible.
-  if (!turn && detection.lines.length < 3 && detection.blueCount >= 160) {
+  if (!turn && detection.lines.length < 3 && !centeredRows(detection.lines) && detection.blueCount >= 160) {
     const turned = prepareTooltip(image, -1);
     if (turned?.lines?.length >= 4) {
       turned.reverse = () => prepareTooltip(image, 1);
@@ -379,7 +528,11 @@ function prepareTooltip(image, turn = 0) {
     }
   }
   if (turn && detection.lines.length < 4) return null;
-  const tilt = straighten(source,detection);
+  // Extra contrast can split a slanted band into individual rows while
+  // leaving the glyphs tilted. Use the original ink to measure that angle.
+  const rotated = original !== detection && straighten(source,original);
+  const tilt = rotated && rotated.detection.lines.length >= detection.lines.length
+    ? rotated : straighten(source,detection);
   if (tilt) ({pixels,detection} = tilt);
   const {blocks, ink} = detection;
   const mixed = findHighlightedLines(pixels,detection.lines);
@@ -391,7 +544,7 @@ function prepareTooltip(image, turn = 0) {
   // Separate cards must never silently contribute to the same score.
   const multiple = lines.length >= 3 && blocks.slice(1).some(other =>
     other.length >= 3 && (other[0].top > last.bottom + last.h*2 ||
-      other.at(-1).bottom < first.top - first.h*2) &&
+      (other.at(-1).bottom < first.top - first.h*2 && !mostlyHeader(other,pixels,ink))) &&
     Math.min(first.h,other[0].h) > Math.max(first.h,other[0].h)*0.6);
   if (multiple || hasItemGrid(blocks)) return {multiple:true};
 
@@ -501,9 +654,53 @@ function prepareTooltip(image, turn = 0) {
     canvas:renderCanvas(small ? 48 : 54, Boolean(tilt)),
     comparison:renderCanvas(small || busy ? 54 : 48, busy && !tilt),
     tieBreak:() => renderCanvas(46, false),
+    rows:canIsolate && pitch <= 15 ? mode => renderRows(pixels,lines,mode) : null,
     isolated:canIsolate ? isolated : null,
     lines, adaptive:true
   };
+}
+
+// Separate each baseline before enlarging tiny glyphs. Colour contrast
+// suppresses white inventory markings. The other views retain the blue
+// channel alone, at a different scale and with a different threshold.
+function renderRows({width,height,data}, lines, mode) {
+  const gaps = lines.slice(1).map((row,i) => row.cy-lines[i].cy).sort((a,b) => a-b);
+  const pitch = gaps[Math.floor(gaps.length/2)];
+  if (!pitch || pitch < 6) return null;
+  const left = Math.max(0, Math.min(...lines.map(row => row.left))-2);
+  const right = Math.min(width, Math.max(...lines.map(row => row.right))+2);
+  const [target,floor,gain] = {colour:[52,12,2.3], light:[48,20,1.35], crisp:[58,35,2.5]}[mode];
+  const scale = mode === 'crisp' ? Math.round(target/pitch) : target/pitch;
+  const w = Math.round((right-left)*scale), h = target*lines.length;
+  if (!scale || (w+50)*(h+36) > 4000000) return null;
+  const out = document.createElement('canvas');
+  out.width = w+50;
+  out.height = h+36;
+  const draw = out.getContext('2d');
+  draw.fillStyle = 'white';
+  draw.fillRect(0,0,out.width,out.height);
+  draw.imageSmoothingQuality = 'high';
+  for (const [k,line] of lines.entries()) {
+    const top = Math.max(0,Math.floor(line.cy-pitch*0.42));
+    const bottom = Math.min(height,Math.ceil(line.cy+pitch*0.42));
+    const strip = document.createElement('canvas');
+    strip.width = right-left;
+    strip.height = bottom-top;
+    const ctx = strip.getContext('2d');
+    const patch = ctx.createImageData(strip.width,strip.height);
+    patch.data.fill(255);
+    for (let y=top; y<bottom; y++) {
+      for (let x=Math.max(left,line.left-3); x<Math.min(right,line.right+3); x++) {
+        const i = (y*width+x)*4, j = ((y-top)*strip.width+x-left)*4;
+        const blue = data[i+2] - (mode === 'colour' ? (data[i]+data[i+1])/2 : 0);
+        patch.data[j] = patch.data[j+1] = patch.data[j+2] = 255-(blue-floor)*gain;
+      }
+    }
+    ctx.putImageData(patch,0,0);
+    const y = Math.round(18+(k+0.5)*target-strip.height*scale/2);
+    draw.drawImage(strip,25,y,w,Math.round(strip.height*scale));
+  }
+  return out;
 }
 
 // Faint text over the inventory benefits from masking and a stronger
@@ -589,6 +786,7 @@ function prepareLegacyTooltip(source,ctx,pixels,lines) {
     canvas:renderCanvas(true),
     comparison:renderCanvas(false,true,checkScale),
     tieBreak:small ? null : () => renderCanvas(false,false),
+    rows:mode => renderRows(pixels,lines,mode),
     lines:lines.map(row => ({
       y: margin + (row.cy-top)*scale,
       comparisonY: margin + (row.cy-top)*checkScale,
@@ -718,10 +916,14 @@ function readTooltip(data, tooltip, canvas = tooltip?.canvas) {
     if (!text.trim()) return text;
     const line = data.lines[index++];
     if (tooltip.adaptive) {
-      const corrected = removeOverlappingZeros(text, line);
+      let corrected = removeOverlappingZeros(text, line);
       if (corrected !== text) tooltip.checkedZero = true;
-      if (tooltip.lines?.length === data.lines.length && tooltip.lines[index-1].leadingCross) {
-        return corrected.replace(/^-{1,2} *(?=\d)/, '+');
+      if (tooltip.lines?.length === data.lines.length) {
+        const row = tooltip.lines[index-1];
+        if (row.leadingCross) corrected = corrected.replace(/^-{1,2} *(?=\d)/, '+');
+        const checked = checkNarrowNumber(corrected,row.numberShape);
+        if (checked !== corrected) tooltip.checkedStrokes = true;
+        return checked;
       }
       return corrected;
     }
@@ -738,5 +940,5 @@ function readTooltip(data, tooltip, canvas = tooltip?.canvas) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { findBonusLines, readTooltip, findTextBlocks, hasItemGrid, openSlashedZeros, flatToppedFive, openThree };
+  module.exports = { findBonusLines, readTooltip, findTextBlocks, hasItemGrid, hasSeparateColumns, openSlashedZeros, flatToppedFive, openThree };
 }

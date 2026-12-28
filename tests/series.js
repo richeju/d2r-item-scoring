@@ -12,10 +12,11 @@ const {values, positionals} = parseArgs({
   allowPositionals:true,
   options:{
     images:{type:'string', default:path.join(__dirname,'.cache')},
-    download:{type:'boolean'}, webkit:{type:'boolean'}, special:{type:'boolean'}
+    download:{type:'boolean'}, webkit:{type:'boolean'}, special:{type:'boolean'}, extra:{type:'boolean'}
   }
 });
-const references = values.special ? require('./special.json') : require('./series.json');
+if (values.extra && values.special) throw new Error('Choisir un seul lot de captures.');
+const references = values.extra ? require('./extra.json') : values.special ? require('./special.json') : require('./series.json');
 const cases = positionals.length
   ? references.filter(item => positionals.includes(item.file))
   : references;
@@ -58,22 +59,29 @@ async function check(page, item) {
   if (item.status && !status.includes(item.status)) errors.push('Message inattendu — ' + status);
   const {actual, ranges, equipment, metadata} = await page.evaluate(reference => {
     const raw = document.getElementById('ocrInput').value;
-    const reading = readItem(raw);
+    const reading = readItem(raw,heading);
     const details = r => ({
       elements:r.resistances, caps:r.resistanceChanges, damage:r.ranges,
       flatDamage:r.damagePlus, singleBound:r.singleEnd, percentage:r.drPercent,
-      ratings:r.ratings.map(ar => ar.label), skills:r.skillBonuses.map(skill => skill.type).sort()
+      ratings:r.ratings.map(ar => ar.label), skills:r.skillBonuses.map(skill => skill.type).sort(),
+      ...(reference.header ? {
+        bounds:r.damageBounds, duration:r.poisonSeconds,
+        levels:r.skillBonuses.map(skill => [skill.type,skill.value]).sort()
+      } : {})
     });
     const got = details(reading);
-    const expected = details(readItem(reference));
+    const expected = details(readItem(reference.text));
     return {
       metadata:Object.keys(expected).filter(key => JSON.stringify(got[key]) !== JSON.stringify(expected[key])),
       actual:Object.fromEntries(Object.entries(reading.stats).filter(([,n]) => n > 0)),
       ranges:reading.variable.map(r => r.replace(/^\+/, '')),
       equipment:readEquipment(raw,heading)
     };
-  },item.text);
+  },{text:item.text,header:item.header});
   if (metadata.length) errors.push('Détail des bonus incorrect ('+metadata.join(', ')+')');
+  if (item.header && !item.ranges && (ranges.length || await page.isVisible('#variable'))) {
+    errors.push('Plage variable inattendue');
+  }
   if (item.ranges && (JSON.stringify(ranges) !== JSON.stringify(item.ranges) ||
       !await page.isVisible('#variable'))) errors.push('Plages variables incorrectes');
   for (const key of new Set([...Object.keys(item.expected),...Object.keys(actual)])) {
@@ -85,6 +93,9 @@ async function check(page, item) {
   // same untouched image as the stats, including for single-line charms.
   if (item.slot !== equipment.slot) {
     errors.push('Emplacement '+equipment.slot+' au lieu de '+item.slot);
+  }
+  if (item.weaponType && item.weaponType !== equipment.weaponType) {
+    errors.push('Famille '+equipment.weaponType+' au lieu de '+item.weaponType);
   }
   for (const profile of ['melee','caster','throw','bow']) {
     await page.selectOption('#archetype',profile);
