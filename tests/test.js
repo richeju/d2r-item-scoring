@@ -446,6 +446,7 @@ test('offline references preserve the transcribed stats and four scores, includi
         assert.equal(reading.equipment.weaponType,item.weaponType ?? null,file);
         assert.deepEqual(reading.equipment.damage.hand,weapon,file);
         assert.deepEqual(reading.equipment.damage.throw,throwing,file);
+        assert.deepEqual(reading.variable.map(range => range.replace(/^\+/,'')),item.ranges || [],file);
       }
       const actual = Object.fromEntries(Object.entries(reading.stats).filter(([,n]) => n > 0));
       assert.deepEqual(actual,expected,file);
@@ -454,7 +455,7 @@ test('offline references preserve the transcribed stats and four scores, includi
     }
   }
   assert.equal(files.size,109+extra.length);
-  assert.equal(extra.length,40);
+  assert.equal(extra.length,41);
 });
 
 test('a full-size plus can repair an OCR minus only on the corresponding line', () => {

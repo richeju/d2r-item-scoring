@@ -370,3 +370,14 @@ test('catalogue rolls in parentheses, with tildes and in a header are never fixe
   assert.deepEqual(readItem('', 'Dégâts de lancer : 11-14 à 42-50').variable,['11-14','42-50']);
   assert.deepEqual(readItem('', 'One-Hand Damage: 92 - 130to 81 - 2').variable,['92-130']);
 });
+
+test('a fragment of a number in the body cannot duplicate a complete variable header', () => {
+  const body = 'One-Hand Damage: [74-179 Te 514-528\n+385-399% Enhanced Damage\n12-15% Life Stolen per Hit';
+  const heading = 'Berserker Axe\nOne-Hand Damage: 174-179 to 514-528';
+  const item = scoreItem(body,'melee',{heading});
+  assert.deepEqual(item.variable,['+385-399%','12-15%','174-179','514-528']);
+  assert.equal(item.weapon,null);
+  assert.equal(item.score,0);
+  assert.deepEqual(readItem(heading,heading).variable,['174-179','514-528']);
+  assert.deepEqual(readItem('One-Hand Damage: ?74-179 to 514-528').variable,[]);
+});
