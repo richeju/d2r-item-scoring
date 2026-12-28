@@ -284,6 +284,58 @@ function hasItemGrid(blocks) {
   });
 }
 
+function prepareHeading(pixels, lines, dense = false, retry = false, tight = false) {
+  // The label, item type and weapon damage are above the blue affixes.
+  // Read only a few centred lines and never feed them into the bonus parser.
+  const {width,data} = pixels;
+  const median = values => values.sort((a,b) => a-b)[Math.floor(values.length/2)];
+  const pitch = median(lines.slice(1).map((r,i) => r.cy-lines[i].cy)) || lines[0].h*1.8;
+  const centre = median(lines.map(row => row.cx));
+  const bottom = Math.floor(lines[0].top - 0.12*pitch);
+  if (bottom < pitch || pitch < 6) return null;
+  const radius = (tight ? (retry ? 6 : 8) : 9)*pitch;
+  const left = Math.max(0, Math.floor(centre-radius));
+  const right = Math.min(width, Math.ceil(centre+radius));
+  const top = Math.max(0, bottom - Math.ceil((tight ? 3 : 10)*pitch));
+  const w = right-left, h = bottom-top;
+  const patch = document.createElement('canvas');
+  patch.width = w;
+  patch.height = h;
+  const ctx = patch.getContext('2d');
+  const dst = ctx.createImageData(w,h);
+  // Dim type names can sit between the gold title and white requirements.
+  // The dense legacy font needs a higher threshold to separate digits.
+  const floor = tight ? (retry ? 115 : 90) : retry ? 65 : dense ? 85 : 25;
+  const contrast = retry && !tight ? 1.8 : 255 / ((dense ? 190 : 195)-floor);
+  let ink = 0;
+  for (let y=0; y<h; y++) {
+    for (let x=0; x<w; x++) {
+      const i = ((y+top)*width+x+left)*4, o = (y*w+x)*4;
+      const intensity = Math.max(data[i],data[i+1],data[i+2]);
+      if (intensity >= 145) ink++;
+      dst.data[o] = dst.data[o+1] = dst.data[o+2] = 255-(intensity-floor)*contrast;
+      dst.data[o+3] = 255;
+    }
+  }
+  if (ink < pitch*pitch*0.25) return null;
+  // A short card may have just a title, type and level. If most of the
+  // area above it is bright inventory, isolate those rows on the dark card.
+  if (ink > w*h*0.3) return tight ? null : prepareHeading(pixels,lines,dense,retry,true);
+  const rows = Array.from({length:10},(_,i) => ({cy:lines[0].cy-(i+1)*pitch}));
+  if (!retry && !tight) openSlashedZeros(dst,rows,top,pitch);
+  ctx.putImageData(dst,0,0);
+  const out = document.createElement('canvas');
+  const scale = Math.min(5, (dense ? 56 : 64)/pitch);
+  out.width = Math.round(w*scale)+40;
+  out.height = Math.round(h*scale)+40;
+  const draw = out.getContext('2d');
+  draw.fillStyle = 'white';
+  draw.fillRect(0,0,out.width,out.height);
+  draw.imageSmoothingQuality='high';
+  draw.drawImage(patch,20,20,w*scale,h*scale);
+  return out;
+}
+
 function prepareTooltip(image, turn = 0) {
   const w0 = image.naturalWidth, h0 = image.naturalHeight;
   if (!w0 || !h0) return null;
@@ -431,6 +483,7 @@ function prepareTooltip(image, turn = 0) {
 
   const small = pitch < 18;
   return {
+    heading:retry => prepareHeading(pixels,lines,false,retry),
     canvas:renderCanvas(small ? 48 : 54, Boolean(tilt)),
     comparison:renderCanvas(small || busy ? 54 : 48, busy && !tilt),
     tieBreak:() => renderCanvas(46, false),
@@ -517,6 +570,7 @@ function prepareLegacyTooltip(source,ctx,pixels,lines) {
   }
 
   return {
+    heading:retry => prepareHeading(pixels,lines,!top && !retry,retry),
     canvas:renderCanvas(true),
     comparison:renderCanvas(false,true,checkScale),
     tieBreak:small ? null : () => renderCanvas(false,false),
