@@ -6,20 +6,22 @@ const {pathToFileURL} = require('node:url');
 const {chromium, webkit} = require('playwright');
 
 // Exercise the complete image path without publishing a browser screenshot.
-async function bonusImage(page, lines) {
-  const data = await page.evaluate(lines => {
+async function bonusImage(page, lines, header = []) {
+  const data = await page.evaluate(({lines,header}) => {
     const canvas = document.createElement('canvas');
     canvas.width = 900;
-    canvas.height = lines.length*52+56;
+    canvas.height = (lines.length+header.length)*52+56;
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#111';
     ctx.fillRect(0,0,canvas.width,canvas.height);
     ctx.font = '32px Arial';
-    ctx.fillStyle = '#8c8cff';
     ctx.textAlign = 'center';
-    lines.forEach((s,i) => ctx.fillText(s,450,54+i*52));
+    ctx.fillStyle = '#fff';
+    header.forEach((s,i) => ctx.fillText(s,450,54+i*52));
+    ctx.fillStyle = '#8c8cff';
+    lines.forEach((s,i) => ctx.fillText(s,450,54+(i+header.length)*52));
     return canvas.toDataURL('image/png').split(',')[1];
-  }, lines);
+  }, {lines,header});
   return {name:'bonuses.png', mimeType:'image/png', buffer:Buffer.from(data,'base64')};
 }
 
@@ -178,6 +180,33 @@ async function check(browserType) {
     assert.equal(await score(),'—');
     assert.equal(await page.innerText('#status'),'');
     assert.equal(await page.isVisible('#scoreNotes'),false);
+
+    const sword = [
+      '+2 TO FIRE SKILLS', '+75% ENHANCED DAMAGE', 'ADDS 25-75 FIRE DAMAGE',
+      'ADDS 28-56 POISON DAMAGE OVER 6 SECONDS', '5% MANA STOLEN PER HIT', '5% LIFE STOLEN PER HIT'
+    ];
+    await page.setInputFiles('#screenshot', process.env.D2R_HELLPLAGUE ||
+      await bonusImage(page,sword,['LONG SWORD','ONE-HAND DAMAGE: 7 TO 35']));
+    await waitForReading();
+    const swordText = await editor.inputValue();
+    assert.equal(await score(),'31,7 / 100',swordText);
+    assert.match(await page.innerText('#status'),/6 effets reconnus, dont 1 hors barème/);
+    assert.equal(await page.getAttribute('#weaponMin','placeholder'),'7');
+    assert.equal(await page.getAttribute('#weaponMax','placeholder'),'35');
+    assert.match(await page.innerText('[data-key=skills]'),/Compétences de feu/);
+    assert.equal(await page.innerText('[data-key=ed] td:last-child'),'0');
+    assert.equal(await page.innerText('[data-key=fire_dmg] td:nth-child(2)'),'25–75');
+    assert.match(await page.innerText('[data-key=poison_dmg]'),/Moyenne de 42 sur 6 s/);
+    assert.equal(await page.innerText('#otherEffects'),'Vol de mana (5%)');
+    assert.equal(await page.isVisible('#review'),false);
+    if (process.env.D2R_HELLPLAGUE) {
+      assert.deepEqual(swordText.toUpperCase().split('\n'),sword);
+      assert.match(await page.textContent('#debugLog'),/Vérification des lignes isolées/);
+    }
+    await page.selectOption('#archetype','caster');
+    assert.equal(await score(),'25,3 / 100');
+    assert.equal(await editor.inputValue(),swordText);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),340);
     assert.deepEqual(errors, []);
     console.log(browserType.name(), 'OK');
   } finally {

@@ -124,6 +124,29 @@ async function check(engine) {
     await select('archetype','melee');
     await input('<img src=x onerror=alert(1)>\n+30 to Life');
     assert.equal(await page.locator('#scoreCard img').count(),0);
+    // Exercise the fallback without a worker download. A single disagreement
+    // about a digit, a duration or an unweighted effect must block replacement.
+    const recovery = await page.evaluate(async () => {
+      const partial = readItem('+176% Enhanced Damage\n6% Mana Stolen Per Hit');
+      const full = '+75% Enhanced Damage\nAdds 28-56 Poison Damage Over 6 Seconds\n5% Mana Stolen Per Hit';
+      const tooltip = {lines:[{},{},{}], isolated:retry => retry};
+      const attempt = async (second, first = full, selected = partial) => {
+        const worker = {recognize:async retry => ({data:{text:retry ? second : first}})};
+        const result = await recoverSmallText(worker,tooltip,selected,new AbortController().signal);
+        return Boolean(result);
+      };
+      const different = full.replace('Mana Stolen Per Hit','Faster Hit Recovery');
+      return [
+        await attempt(full.replace('Over','@ver')),
+        await attempt(full.replace('56','66')),
+        await attempt(full.replace('6 Seconds','5 Seconds')),
+        await attempt(full.replace('5% Mana','6% Mana')),
+        await attempt(different,different),
+        await attempt(full,full,readItem(full)),
+        await attempt(full,full,readItem('+70-80% Enhanced Damage'))
+      ];
+    });
+    assert.deepEqual(recovery,[true,false,false,false,false,false,false]);
     assert.deepEqual(errors,[]);
     console.log(engine.name(),'OK');
   } finally {

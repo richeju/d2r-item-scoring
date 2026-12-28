@@ -228,8 +228,11 @@ const itemRating = (() => {
       } else if (reading.ranges[key]) {
         const [low,high] = reading.ranges[key];
         const mean = (low+high)/2;
+        const duration = key === 'poison_dmg' && reading.poisonSeconds ? ' sur '+fmt(reading.poisonSeconds)+' s' : '';
         if (high < low) notes.push('Plage inversée pour « '+bonus.label+' ». Vérifie les deux bornes.');
-        add({...bonus,display:fmt(low)+'–'+fmt(high)},key,mean,'Moyenne de '+fmt(mean),high<low);
+        add({...bonus,display:fmt(low)+'–'+fmt(high)},key,mean,'Moyenne de '+fmt(mean)+duration,high<low);
+      } else if (key === 'poison_dmg' && reading.poisonSeconds) {
+        add(bonus,key,value,'Sur '+fmt(reading.poisonSeconds)+' s');
       } else if (key === 'dmg' && reading.singleEnd) {
         add(bonus,key,value/2,'Une seule borne · moyenne +'+fmt(value/2));
       } else if (key === 'dmg' && reading.damagePlus && slot === 'weapon') {

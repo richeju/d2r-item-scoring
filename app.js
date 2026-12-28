@@ -325,6 +325,33 @@ function sameBonusesDisagree(first, second) {
     second.resistances.length >= first.resistances.length;
 }
 
+// Short, compressed tooltips can lose their plus signs against the inventory
+// grid. Accept a different value only if two isolated crops agree on the
+// whole text, including ranges, durations and effects outside the score.
+async function recoverSmallText(worker, tooltip, selected, signal) {
+  const count = tooltip.lines.length;
+  if (!tooltip.isolated || selected.effectCount >= count || selected.variable.length) return null;
+  const read = async retry => {
+    const canvas = tooltip.isolated(retry);
+    const result = await worker.recognize(canvas).catch(() => null);
+    if (signal.aborted || !result?.data.text) return null;
+    const checks = {};
+    const text = cleanOcrText(readIsolatedText(result.data,canvas,checks));
+    return {text, canvas, checks, raw:result.data.text.trim()};
+  };
+  const candidate = await read(false);
+  if (!candidate) return null;
+  const reading = readItem(candidate.text);
+  if (reading.effectCount !== count || reading.variable.length || !preferAlternate(selected,reading,count)) return null;
+  // The number may have been misread (e.g. 6% instead of 5% mana stolen).
+  // Keep the effect itself even when it carries no points.
+  const names = reading.unweighted.map(effect => effect.split(' (')[0]);
+  if (selected.unweighted.some(effect => !names.includes(effect.split(' (')[0]))) return null;
+  const confirmation = await read(true);
+  if (!confirmation || normalizeText(confirmation.text) !== reading.normalized) return null;
+  return {...candidate, raw:candidate.raw+'\nVérification des lignes isolées\n'+confirmation.raw};
+}
+
 function cancelJob() {
   currentJob?.abort();
   currentJob = null;
@@ -450,8 +477,8 @@ async function processImageBlob(file) {
         warning = compareReadings(first, second, count);
         let useAlternate = preferAlternate(first, second, count) &&
           (tooltip.adaptive || preservesValues(first, second));
-        // When the same bonuses disagree on digits, prefer the second
-        // reading only if a third scale independently confirms its values.
+        // Prefer the second reading only if a third scale independently
+        // confirms the values that differ.
         if (!useAlternate && tooltip.tieBreak && sameBonusesDisagree(first, second)) {
           const control = tooltip.tieBreak();
           const vote = await worker.recognize(control).catch(() => null);
@@ -475,6 +502,18 @@ async function processImageBlob(file) {
           const remaining = compareReadings(second, first, count);
           warning = remaining ? 'Seconde lecture retenue. ' + remaining : '';
         }
+        // Preserve a complete tie-break reading, including corrected zeros.
+        // If it still misses lines, verify the isolated crops against it.
+        if (tooltip.isolated) {
+          const recovered = await recoverSmallText(worker,tooltip,readItem(text),signal);
+          if (signal.aborted) return;
+          if (recovered) {
+            text = recovered.text;
+            tieBreak = [tieBreak,recovered.raw].filter(Boolean).join('\n');
+            Object.assign(tooltip,recovered.checks,{canvas:recovered.canvas});
+            warning = 'Deux lectures des lignes isolées concordent. Vérifie les chiffres sur la capture.';
+          }
+        }
       } else {
         warning = 'Seconde lecture indisponible. Vérifie les chiffres sur la capture.';
       }
@@ -496,7 +535,8 @@ async function processImageBlob(file) {
         const retry = tooltip.heading(true);
         const second = retry && await worker.recognize(retry).catch(() => null);
         if (signal.aborted) return;
-        const alternate = second?.data.text?.trim() || '';
+        const alternate = tooltip.isolated && meta.slot === 'weapon' && second?.data.text ?
+          readIsolatedText(second.data,retry,tooltip) : second?.data.text?.trim() || '';
         const other = readEquipment(alternate);
         if (meta.slot === 'general' && other.slot !== 'general') heading = alternate;
         else if (meta.slot === 'weapon' && other.slot === 'weapon') heading += '\n'+alternate;
