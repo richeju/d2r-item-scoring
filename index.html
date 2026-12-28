@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Évaluation d’équipement · D2R</title>
   <link rel="stylesheet" href="style.css">
+  <script defer src="rating.js"></script>
   <script defer src="scoring.js"></script>
   <script defer src="tooltip.js"></script>
   <script defer src="app.js"></script>
@@ -13,20 +14,66 @@
 <main>
   <header>
     <div><small>Diablo II · Resurrected</small><h1>Évaluation d’équipement</h1></div>
-    <label>Profil
-      <select id="archetype">
-        <option value="melee">Corps à corps</option>
-        <option value="caster">Lanceur de sorts</option>
-      </select>
-    </label>
+    <div class="choices">
+      <label>Profil<select id="archetype"></select></label>
+      <label>Emplacement<select id="slot"><option value="auto">Automatique</option></select></label>
+    </div>
   </header>
+  <details id="settings">
+    <summary>Mon personnage <span id="settingsHint">Classe, paliers et résistances</span></summary>
+    <form id="characterForm" autocomplete="off">
+      <div>
+        <label>Classe
+          <select id="character">
+            <option value="">Toutes les classes</option>
+            <option value="amazon">Amazone</option>
+            <option value="assassin">Assassin</option>
+            <option value="barbarian">Barbare</option>
+            <option value="warlock">Démoniste</option>
+            <option value="druid">Druide</option>
+            <option value="necromancer">Nécromancien</option>
+            <option value="paladin">Paladin</option>
+            <option value="sorceress">Sorcière</option>
+            <option value="lightning">Sorcière · Foudre / Chaîne d’éclairs</option>
+          </select>
+        </label>
+        <div id="attackFields">
+          <h3>Vitesse d’attaque (IAS)</h3>
+          <div class="fields">
+            <label>Sans l’objet (%)<input type="number" id="iasBefore" min="0" max="999" placeholder="0"></label>
+            <label>Palier visé (%)<input type="number" id="iasTarget" min="1" max="999" placeholder="Facultatif"></label>
+          </div>
+          <p>Indique le prochain palier de ton attaque avec cette arme. Sans palier, la vitesse reçoit une note proportionnelle.</p>
+        </div>
+        <div id="castFields" hidden>
+          <h3>Vitesse de lancement (FCR)</h3>
+          <div class="fields">
+            <label>Sans l’objet (%)<input type="number" id="fcrBefore" min="0" max="999" placeholder="Ex. 95"></label>
+            <label>Palier visé (%)<input type="number" id="fcrTarget" min="1" max="999" placeholder="Auto"></label>
+          </div>
+          <p id="castHint"></p>
+        </div>
+      </div>
+      <div>
+        <h3>Résistances sans l’objet (%)</h3>
+        <div class="resFields" id="resFields">
+          <span>Élément</span><span>Actuelle</span><span>Plafond</span>
+        </div>
+        <p>Utilise les valeurs après les pénalités de difficulté. Chaque plafond peut aller de 75 à 95 %.</p>
+      </div>
+      <div class="line">
+        <p>Ces réglages s’appliquent aux deux objets comparés.</p>
+        <button id="resetCharacter" type="button">Réinitialiser le personnage</button>
+      </div>
+    </form>
+  </details>
   <div class="columns">
     <section>
       <div class="line"><h2>Objet</h2><button id="resetBtn">Effacer</button></div>
       <div id="drop">
         <label for="screenshot">Choisir une capture</label>
         <input type="file" id="screenshot" accept="image/*">
-        <p>Dépose ou colle une image (⌘V ou Ctrl+V).<br>Pour une meilleure lecture, cadre l’infobulle seule.</p>
+        <p>Dépose ou colle une image (⌘V ou Ctrl+V).<br>Cadre l’infobulle avec le type de l’objet et ses bonus.</p>
         <img id="preview" alt="Capture de l’objet" hidden>
       </div>
       <p role="status" id="status"></p>
@@ -34,6 +81,15 @@
         <summary>Agrandir la zone de lecture</summary>
         <div id="ocrView"></div>
       </details>
+      <div id="weaponFields" hidden>
+        <h3>Dégâts physiques de l’arme</h3>
+        <div class="fields">
+          <label>Minimum<input type="number" id="weaponMin" min="1" max="9999"></label>
+          <label>Maximum<input type="number" id="weaponMax" min="1" max="9999"></label>
+          <label>Attaques/s<input type="number" id="weaponAps" min="0.01" max="25" step="0.01" placeholder="Facultatif"></label>
+        </div>
+        <p id="weaponHint"></p>
+      </div>
       <div class="line"><label for="ocrInput">Texte de l’objet</label><button id="example">Voir un exemple</button></div>
       <textarea id="ocrInput" spellcheck="false" placeholder="Saisis ou corrige les bonus en français ou en anglais, un par ligne."></textarea>
       <details id="review" hidden>
@@ -43,12 +99,21 @@
       </details>
       <details><summary>Détails de lecture</summary><pre id="debugLog"></pre></details>
     </section>
-    <section>
-      <small>Score indicatif</small>
-      <div aria-live="polite">
-        <div id="result"></div>
+    <section id="scoreCard">
+      <div class="line">
+        <small>Score indicatif</small>
+        <button id="pin" hidden>Garder pour comparer</button>
+      </div>
+      <div aria-live="polite" aria-atomic="true">
+        <div class="line scoreLine"><div id="result">—</div><strong id="tier"></strong></div>
+        <div id="scale" aria-hidden="true" hidden><div id="meter"></div></div>
         <p id="evaluation"></p>
       </div>
+      <div id="comparison" hidden>
+        <div class="line"><strong id="reference"></strong><button id="unpin">Retirer</button></div>
+        <p id="difference" role="status"></p>
+      </div>
+      <p id="slotHint" hidden></p>
       <table id="detailsTable" hidden>
         <thead><tr><th>Bonus</th><th>Valeur</th><th>Poids</th><th>Points</th></tr></thead>
         <tbody></tbody>
@@ -60,11 +125,17 @@
         <strong id="effectsTitle">Effets hors barème</strong>
         <ul id="otherEffects" aria-labelledby="effectsTitle"></ul>
       </div>
-      <p>Chaque valeur est multipliée par le poids du profil. Le score s’actualise à chaque modification.</p>
-      <details><summary>Comment lire le score ?</summary>
-        <p>Seuls les bonus reconnus dans le tableau comptent. Un poids nul indique un bonus ignoré pour ce profil. Pour les autres bonus que les résistances, seule la première valeur de chaque catégorie est retenue. Les résistances individuelles s’additionnent et le bonus global compte une fois. Pour une plage de dégâts, le calcul retient le minimum.</p>
-        <p>Les effets hors barème n’ajoutent aucun point dans les deux profils. Par exemple, récupérer du mana en subissant des dégâts n’augmente pas la réserve de mana.</p>
-        <p>Compare de préférence des objets du même emplacement. Ce score ne tient pas compte des paliers de vitesse, des synergies ou de la valeur d’échange.</p>
+      <div class="line" id="explain" hidden>
+        <p>Le poids indique le maximum de points par bonus.</p>
+        <label><input id="showRules" type="checkbox"> Voir les repères</label>
+      </div>
+      <details id="help"><summary>Comment lire le score ?</summary>
+        <p>Un objet est « Faible » sous 25, « Correct » à partir de 25, « Bon » à partir de 50 et « Excellent » dès 80. Compare des objets du même emplacement avec le même profil.</p>
+        <p>Chaque bonus rapporte une part de son poids. Si le repère est de 40 points de vie et le poids de 25, un bonus de 20 points de vie en rapporte 12,5. Les lignes sont arrondies au dixième. La note finale est limitée à 100.</p>
+        <p>Les résistances globales s’appliquent aux quatre éléments. Chaque élément compte jusqu’à son plafond. Une perte peut réduire les points des autres résistances.</p>
+        <p>Avec un palier de vitesse, son franchissement donne 60 % du poids. Le montant du bonus apporte les 40 % restants au prorata du repère. Sans franchissement, aucun point. Sans palier connu, seul le prorata s’applique.</p>
+        <p>Les plages de dégâts utilisent leur moyenne. Pour une arme, la plage physique affichée inclut déjà les dégâts augmentés. La cadence finale tient déjà compte de la vitesse d’attaque. Les effets conditionnels et les synergies ne sont pas simulés.</p>
+        <p>Sans classe précisée, les compétences de classe sont supposées utilisables. Vérifie que le bonus correspond à tes compétences. La note estime l’intérêt des bonus reconnus pour ce profil. Elle ne donne aucun prix d’échange.</p>
       </details>
     </section>
   </div>

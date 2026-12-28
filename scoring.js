@@ -1,49 +1,6 @@
-const weightsByArchetype = {
-  melee: {
-    hp: 3, vit: 8, str: 6, dex: 4, res: 10, ias: 12, leech: 10, cb: 15, ds: 10, ed: 8, dr: 12,
-    lapk: 2, mapk: 1, fcr: 2, skills: 12, mf: 2, rep: 4, ar: 2, dmg: 6, frw: 4,
-    mana: 1, defense: 2, stamina: 1,
-    cold_dmg: 2, fire_dmg: 2, lightning_dmg: 2, poison_dmg: 2
-  },
-  caster: {
-    hp: 4, vit: 10, str: 0, dex: 0, res: 12, ias: 2, leech: 0, cb: 0, ds: 0, ed: 0, dr: 6,
-    lapk: 1, mapk: 6, fcr: 10, skills: 15, mf: 4, rep: 3, ar: 0, dmg: 1, frw: 2,
-    mana: 5, defense: 1, stamina: 0.5,
-    cold_dmg: 4, fire_dmg: 4, lightning_dmg: 4, poison_dmg: 4
-  }
-};
+'use strict';
 
-const evaluationThresholds = {
-  melee: [
-    { limit: 60, label: 'Faible', className: 'evaluation-poor', hint: "Les bonus sont trop faibles pour un personnage au corps à corps." },
-    { limit: 120, label: 'Correct', className: 'evaluation-average', hint: "Peut dépanner en attendant mieux." },
-    { limit: Infinity, label: 'Excellent', className: 'evaluation-strong', hint: "Très bon potentiel pour le corps à corps." }
-  ],
-  caster: [
-    { limit: 50, label: 'Faible', className: 'evaluation-poor', hint: "Pas assez d'avantages pour un lanceur de sorts." },
-    { limit: 100, label: 'Correct', className: 'evaluation-average', hint: "Peut rendre service en attendant mieux." },
-    { limit: Infinity, label: 'Excellent', className: 'evaluation-strong', hint: "Bon potentiel pour un lanceur de sorts." }
-  ]
-};
-
-function describeTopContributions(contributions) {
-  if (!contributions.length) return '';
-  const top = contributions
-    .filter(entry => entry.subtotal > 0)
-    .sort((a, b) => b.subtotal - a.subtotal)
-    .slice(0, 3)
-    .map(entry => `${entry.label} (+${entry.subtotal.toLocaleString('fr-FR')})`);
-  return top.length ? 'Points forts : ' + top.join(', ') + '.' : '';
-}
-
-function summarizeScore(score, archetype, contributions) {
-  const tiers = evaluationThresholds[archetype] || evaluationThresholds.melee;
-  const tier = tiers.find(t => score < t.limit) || tiers[tiers.length - 1];
-  return {
-    message: `${tier.label}. ${tier.hint} ${describeTopContributions(contributions)}`.trim(),
-    className: tier.className
-  };
-}
+const rating = typeof module === 'undefined' ? itemRating : require('./rating');
 
 // Restrict numeric substitutions to the position of a bonus. A label, an
 // item name or a valid number must never supply a missing digit.
@@ -112,7 +69,10 @@ function cleanOcrText(text) {
     .replace(/\bENDANCED(?= (?:DAMAGE|DEFENSE))/gi, 'ENHANCED')
     .replace(/\bHIT RECEVERY\b/gi, 'HIT RECOVERY')
     .replace(/\bSKKILLS\b/gi, 'SKILLS')
+    .replace(/\bT[O®] [|IL]AVELIN AND SPEAR/gi, 'TO JAVELIN AND SPEAR')
+    .replace(/\bAM+AZ[OE]N (?:BRILL|SKILL) LEVE[RL]S\b/gi, 'AMAZON SKILL LEVELS')
     .replace(/\bRUN *\/ *W *A[IL][KR]\b/gi, 'RUN/WALK')
+    .replace(/\b(GETTING [^\n%]{0,18})\[TEMS\b/gi, '$1ITEMS')
     .replace(/\bBETTER CHANCE [^\n]{1,4} GETTIN[GO]\b/gi, 'BETTER CHANCE OF GETTING')
     .replace(/\bREN[OP] \+?(\d+) PV\b/gi, 'REND +$1 PV');
 }
@@ -226,14 +186,18 @@ const labels = {
 
 // Some items grant a specific mastery without the usual class-only suffix.
 // Match the complete bonus so that charges, spell levels and item names
-// cannot supply a skill level. Keep the first skill bonus in reading order.
+// cannot supply a skill level. Read each line before applying the profile.
 function readSkills(text) {
-  const general = text.match(/\+?(\d+) +(?:(?:TO )?(?:[A-Z]+ ){0,4}(?:SKILLS|SKILL LEVELS)|(?:A )?TOUTES LES COMPETENCES|AUX (?:NIV[.,]? DE )?COMPETENCES?|(?:EN|AUX?) [A-Z ]{2,36}(?= [\[(][A-Z]+ UNIQUEMENT)|TO [A-Z ]{2,36}(?= [\[(][A-Z]+ ONLY\b))\b/);
+  const general = text.match(/\+?(\d+) +(?:(?:TO )?(?:[A-Z]+ ){0,4}(?:SKILLS|SKILL LEVELS)|(?:A )?TOUTES LES COMPETENCES|AUX (?:(?:NIV[.,]?|NIVEAUX?) DE )?COMPETENCES?|(?:EN|AUX?) [A-Z ]{2,36}(?= [\[(][A-Z]+ UNIQUEMENT)|TO [A-Z ]{2,36}(?= [\[(][A-Z]+ ONLY\b))\b/);
   const mastery = text.match(/^ *\+?(\d+) (?:TO THROWING MASTERY|(?:(?:A(?: LA)?|EN) )?MAITRISE (?:DU LANCER|DES ARMES DE JET)) *(?:[\[(][A-Z]+ (?:ONLY|UNIQUEMENT)[\])])? *$/m);
   if (mastery && (!general || mastery.index <= general.index)) {
-    return {value:Number(mastery[1]), label:'Maîtrise du lancer'};
+    return {value:Number(mastery[1]), label:'Maîtrise du lancer', type:'throw', text};
   }
-  return {value:Number(general?.[1] || 0), label:labels.skills};
+  if (!general) return null;
+  const type = /ALL SKILLS|TOUTES LES COMPETENCES/.test(general[0]) ? 'all' :
+    /BOW AND CR[OE]SSB[OE]W|ARCS? ET ARBALETES?/.test(text) ? 'bow' :
+    /[JI|L]AVELIN AND SPEAR|JAVELOTS? ET LANCES?/.test(text) ? 'javelin' : 'specific';
+  return {value:Number(general[1]), label:labels.skills, type, text};
 }
 
 // Other attack ratings can have a different target or unit. Preserve the
@@ -250,7 +214,7 @@ function readAttackRatings(text) {
       else if (/\bDEMONS?\b/.test(line)) target = ' contre les démons';
       else target = ' selon la cible';
     }
-    ratings.push({value, target, label:'+' + value + (match[2] ? ' %' : '') + target});
+    ratings.push({value, percent:Boolean(match[2]), target, label:'+' + value + (match[2] ? ' %' : '') + target});
   }
   return ratings;
 }
@@ -285,20 +249,31 @@ function parseStats(normalized) {
   const bonus = name => read(new RegExp(
     '(?:^|[ +\\n])(\\d+) +(?:(?:TO|A|AU|A LA|AUX|EN|D) +)?(?:' + name + ')\\b'
   ));
+  const resistanceChanges = {};
   const resistances = [
-    ['Résistance au froid', 'COLD RESIST(?:ANCE)?|RESISTANCE AU FROID'],
-    ['Résistance à la foudre', 'LIGHTNING RESIST(?:ANCE)?|RESISTANCE A LA FOUDRE'],
-    ['Résistance au feu', 'FIRE RESIST(?:ANCE)?|RESISTANCE AU FEU'],
-    ['Résistance au poison', 'POISON RESIST(?:ANCE)?|RESISTANCE AU POISON'],
-    ['Toutes les résistances', 'ALL RESIST(?:ANCE)?S?|TOUTES LES RESISTANCES|RESISTANCES A TOUT']
-  ].map(([label, name]) => {
+    ['cold', 'Résistance au froid', 'COLD RESIST(?:ANCE)?|RESISTANCE AU FROID'],
+    ['lightning', 'Résistance à la foudre', 'LIGHTNING RESIST(?:ANCE)?|RESISTANCE A LA FOUDRE'],
+    ['fire', 'Résistance au feu', 'FIRE RESIST(?:ANCE)?|RESISTANCE AU FEU'],
+    ['poison', 'Résistance au poison', 'POISON RESIST(?:ANCE)?|RESISTANCE AU POISON'],
+    ['all', 'Toutes les résistances', 'ALL RESIST(?:ANCE)?S?|TOUTES LES RESISTANCES|RESISTANCES A TOUT']
+  ].map(([element, label, name]) => {
+    if (element !== 'all') {
+      // Only a resistance of the wearer can be lost. In particular,
+      // "-X% to enemy fire resistance" is not a penalty to the wearer.
+      const penalty = extractValue(normalized, new RegExp(
+        '(?:^|\\n) *(?:'+name+') *:? *- *(\\d+)%? *(?=\\n|$)|(?:^|\\n) *- *(\\d+)%? (?:TO |A LA )?(?:'+name+')\\b'));
+      const increase = extractValue(text, new RegExp(
+        '(\\d+)% (?:TO )?MAXIMUM (?:'+name+')\\b|(?:'+name+') MAXIMALE *:? *\\+?(\\d+)%'));
+      resistanceChanges[element] = {penalty,increase};
+    }
     // Match the suffix first in sequences like "Cold Resist +5 Fire Resist +8".
     const suffix = new RegExp('(?:' + name + ') *:? *\\+?(\\d+)');
     const prefix = new RegExp('\\+?(\\d+)%? +(?:TO |A |AUX |A LA )?(?:' + name + ')\\b');
-    return {label, value: read(suffix) || read(prefix)};
+    return {element, label, value: read(suffix) || read(prefix)};
   }).filter(entry => entry.value);
 
-  const skill = readSkills(text);
+  const skillBonuses = text.split('\n').map(readSkills).filter(skill => skill?.value);
+  const reduction = text.match(/(?:DAMAGE REDUCED BY|DEGATS (?:PHYSIQUES )?REDUITS DE) *\+?(\d+)(%)?/);
   const ratings = readAttackRatings(text);
   const stats = {
     res: resistances.reduce((sum, item) => sum + item.value, 0),
@@ -307,9 +282,9 @@ function parseStats(normalized) {
     vit: bonus('VITALITY|VITALITE|VIT'),
     hp: bonus('(?:LIFE|HP|(?:POINTS? DE )?VIE)(?! (?:STOLEN|AFTER|APRES|VOLEE|TAP))'),
     mana: bonus('MANA(?! (?:AFTER|APRES|STOLEN|VOLE))'),
-    skills: skill.value,
+    skills: skillBonuses[0]?.value || 0,
     leech: read(/(\d+)%? *(?:LIFE STOLEN|VOL DE VIE|DE VIE VOLEE)/),
-    dr: read(/(?:DAMAGE REDUCED BY|DEGATS (?:PHYSIQUES )?REDUITS DE) *\+?(\d+)/),
+    dr: Number(reduction?.[1] || 0),
     fcr: read(/(\d+)% *(?:FASTER CAST RATE|VITESSE DE LANCEMENT|A LA VITESSE DE LANCEMENT)|(?:VITESSE DE SORT (?:TRES )?RAPIDE|VITESSE DE LANCEMENT(?: DE SORTS?)?) *:? *\+?(\d+)%/),
     ias: read(/(\d+)% *(?:INCREASED ATTACK SPEED|(?:A LA )?VITESSE D ?ATTAQUE)/),
     cb: read(/(\d+)% *(?:CHANCE OF CRUSHING BLOW|(?:DE )?CHANCES? DE COUP ECRASANT)/),
@@ -325,30 +300,40 @@ function parseStats(normalized) {
     lapk: read(/(\d+) (?:(?:TO )?LIFE AFTER (?:EACH|EVERY) KILL|(?:DE )?VIE APRES CHAQUE (?:TUE?|VICTIME))/),
     mapk: read(/(\d+) (?:(?:TO )?MANA AFTER (?:EACH|EVERY) KILL|(?:DE )?MANA APRES CHAQUE (?:TUE?|VICTIME))/)
   };
+  // The raw values stay comparable to the original OCR. Retain the upper
+  // endpoints as well so that scoring can use the average damage per hit.
+  const ranges = {};
+  const physical = text.match(/ADDS *(\d+)-(\d+) *DAMAGE|AJOUTE *(\d+)-(\d+) *DEGATS(?! DE )/);
+  if (physical) ranges.dmg = [Number(physical[1] || physical[3]), Number(physical[2] || physical[4])];
+  const singleEnd = /\+\d+ (?:(?:TO )?(?:MAXIMUM|MINIMUM) DAMAGE|AUX DEGATS (?:MAX|MIN)\b)/.test(text);
+  const damagePlus = /(?:^|\n) *(?:DAMAGE|DEGATS) *\+\d+\b/.test(text);
   for (const [en, fr] of Object.entries({cold:'FROID', fire:'FEU', lightning:'FOUDRE', poison:'POISON'})) {
-    stats[en + '_dmg'] = read(new RegExp(
-      'ADDS *(\\d+)-\\d+ *' + en.toUpperCase() + ' *DAMAGE|AJOUTE *(\\d+)-\\d+ *DEGATS DE ' + fr
+    const match = text.match(new RegExp(
+      'ADDS *(\\d+)-(\\d+) *' + en.toUpperCase() + ' *DAMAGE|AJOUTE *(\\d+)-(\\d+) *DEGATS DE ' + fr
     ));
+    const key = en + '_dmg';
+    stats[key] = Number(match?.[1] || match?.[3] || 0);
+    if (match) ranges[key] = [stats[key], Number(match[2] || match[4])];
   }
   if (!stats.poison_dmg) {
     stats.poison_dmg = read(/(?:^|[\n +])(\d+) (?:POISON DAMAGE|DEGATS DE POISON)\b/);
   }
-  return {stats, resistances, variable, skillLabel:skill.label, ratings};
+  return {stats, resistances, resistanceChanges, variable, ratings, skillBonuses, ranges, singleEnd, damagePlus,
+    drPercent:Boolean(reduction?.[2])};
 }
 
-function scoreItem(raw, archetype = 'melee') {
+// Recognition and verification must never depend on points or on the
+// selected character. Preserve the raw reading, even for zero-point rows.
+function readItem(raw) {
   const normalized = normalizeText(raw);
-  const {stats, resistances, variable, skillLabel, ratings} = parseStats(normalized);
-  if (!Object.hasOwn(weightsByArchetype, archetype)) throw new RangeError('Profil inconnu');
-  const weights = weightsByArchetype[archetype];
-  const contributions = Object.entries(stats)
+  const parsed = parseStats(normalized);
+  const {stats, resistances, ratings, skillBonuses} = parsed;
+  const bonuses = Object.entries(stats)
     .filter(([, value]) => value > 0 && Number.isFinite(value))
     .map(([key, value]) => ({
-      key, value, weight: weights[key], subtotal: Number((value * weights[key]).toFixed(4)),
-      label: key === 'res' && resistances.length === 1 ? resistances[0].label :
-        key === 'skills' ? skillLabel : labels[key]
+      key, value, label: key === 'res' && resistances.length === 1 ? resistances[0].label :
+        key === 'skills' ? skillBonuses[0].label : labels[key]
     }));
-  const score = Number(contributions.reduce((sum, row) => sum + row.subtotal, 0).toFixed(4));
   const unweighted = [];
   const returned = normalized.match(/\bATTACKER TAKES DAMAGE OF +(\d+)/);
   if (returned) unweighted.push('Dégâts renvoyés (+' + returned[1] + ')');
@@ -360,7 +345,7 @@ function scoreItem(raw, archetype = 'melee') {
     unweighted.push('Recul de la cible');
   }
   // These lines are useful to check against the screenshot, but have no
-  // coefficient in either profile. Do not silently convert them to points.
+  // coefficient in the rating model. Do not silently convert them to points.
   const otherBonuses = [
     ['Tous les attributs', /\+(\d+) (?:TO ALL ATTRIBUTES|A TOUS LES ATTRIBUTS)\b/],
     ['Énergie', /\+(\d+) (?:TO ENERGY|A L ENERGIE)\b/],
@@ -378,24 +363,88 @@ function scoreItem(raw, archetype = 'melee') {
     const value = extractValue(normalized,pattern);
     if (value) unweighted.push(label + ' (' + value + unit + ')');
   }
-  const notes = [];
-  if (stats.skills && skillLabel !== labels.skills) {
-    notes.push('Le calcul applique le poids des compétences à la maîtrise du lancer. Seules les attaques de lancer en profitent.');
-  }
+  const changes = Object.values(parsed.resistanceChanges);
+  const modifiers = changes.filter(c => c.penalty).length + changes.filter(c => c.increase).length;
+  if (modifiers && !stats.res) bonuses.push({key:'res', label:labels.res, value:0});
   const extraRatings = ratings.slice(1).map(rating => rating.label);
-  if (extraRatings.length) {
-    notes.push('Seule la première valeur du score d’attaque compte (' + ratings[0].label +
-      '). Le calcul ne cumule pas ce bonus avec ' + extraRatings.join(', ') + '.');
-  } else if (ratings[0]?.target) {
-    notes.push('Ce bonus d’attaque dépend de la cible. Le calcul retient ' + ratings[0].label + '.');
-  }
-  if (stats.skills && normalized.split('\n').filter(line =>
-      /\b(?:SKILLS|SKILL LEVELS|COMPETENCES?|ONLY|UNIQUEMENT|THROWING MASTERY|MAITRISE DU LANCER)\b/.test(line)).length > 1) {
-    notes.push('Plusieurs lignes de compétences. Seule la première valeur reconnue compte.');
-  }
-  const scoredLines = contributions.length + Math.max(0, resistances.length - 1);
-  const effectCount = scoredLines + unweighted.length + extraRatings.length;
-  return { normalized, stats, resistances, variable, notes, contributions, unweighted, extraRatings, scoredLines, effectCount, score, summary: summarizeScore(score, archetype, contributions) };
+  const scoredLines = bonuses.length + Math.max(0, resistances.length + modifiers - 1);
+  const effectCount = scoredLines + unweighted.length + extraRatings.length + Math.max(0, skillBonuses.length - 1);
+  return {...parsed, normalized, bonuses, unweighted, extraRatings, scoredLines, effectCount};
 }
 
-if (typeof module !== 'undefined') module.exports = { cleanOcrText, normalizeText, fixCommonOcrMistakes, scoreItem, labels, weightsByArchetype };
+// Look for a base type or a labelled damage line, never a unique item's name.
+// The image reader may supply a separate header. It must not add affixes.
+const slotPatterns = [
+  ['small', /\b(?:SMALL CHARM|PETIT CHARME|CHARME MINEUR)\b/],
+  ['grand', /\b(?:GRAND CHARM|CHARME MAJEUR)\b/],
+  ['large', /\b(?:LARGE CHARM|[GSIJ]RAND CHARME)\b/],
+  ['belt', /\b(?:BELT|SASH|CEINTURE|CEINTURON)\b/],
+  ['boots', /\b(?:B[OEÆ]{2,4}TSS?|GREAVES|BOTTES|BOTTINES|GRE[VU]ES|BRODEQUINS|KICK DAMAGE)\b/],
+  ['gloves', /\b(?:GL[OE]VES|MITTS|[GC]AUNTLETS|GANTS|GANTELETS|MANCHONS)\b/],
+  ['shield', /\b(?:SHIELD|MONARCH|BOUCLIER|ECU|CHANCE TO BL[OE]CK|SMITE DAMAGE)\b/],
+  ['helm', /\b(?:HELM|GREAT HEM|HELMET|CIRCLET|CORONET|TIARA|DIA[DP]EM|SHAKO|DEM[OE]{1,3}NHEAD|CASQUE|HEAUME|DIADEME|COURONNE)\b/],
+  ['armor', /\b(?:ARMOR|ARMOUR|PLATE|MAIL|ARMURE|CUIRASSE|COTTE)\b/],
+  ['ring', /^(?:[A-Z]{1,3} )?(?:RING|ANNEA[UL])(?: [0-9A-Z]{1,2})?$/],
+  ['amulet', /\bAMULET(?:TE)?\b/],
+  ['weapon', /CLASS .{0,14}ATTACK SPEED/]
+];
+
+const weaponTypes = [
+  ['throw', /\b(?:THROW(?:ING)? (?:DAMAGE|AXE|KNIFE)|JAVELIN|JAVELOT|DEGATS (?:DE LANCER|DE JET))\b/],
+  ['bow', /\b(?:BOW|CROSSBOW|ARC|ARBALETE)\b/],
+  ['melee', /\b(?:AXE|SWORD|BLADE|DAGGER|SPEAR|STAFF|FLAIL|MACE|WAND|SCEPTER|POLEARMS?|HACHE|EPEE|FLEAU|LANCE|BATON)\b/]
+];
+
+function readEquipment(raw, heading = '') {
+  // The main OCR crop can already include the type (highlighted lines or
+  // legacy tooltips). An unreadable second crop must not hide that information.
+  if (heading) {
+    const detected = readEquipment(heading);
+    if (detected.slot !== 'general') return detected;
+  }
+  const text = raw.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase()
+    .replace(/£/g,'E').replace(/DAMACE/g,'DAMAGE').replace(/[®©@ØŒ]/g,'O').replace(/[–—−]/g,'-');
+  const damage = {};
+  const ambiguous = new Set();
+  const matches = new Set();
+  const types = new Set();
+  for (const line of text.split('\n')) {
+    const range = line.match(/(?:\bO+NE[ -]HAND DAMAGE|TW[OE][ -]HAND DAMAGE|THR[OE]W(?:ING)? DAMAGE|DEGATS (?:A (?:UNE|DEUX|1|2) MAINS?|DE LANCER|DE JET)) *:?\s*([0-9I|O\[]{1,4}) *(?:T[OE&Æ]|VO|A|-) *([0-9I|O\[]{1,4})\b/);
+    // A catalogue can have two variable endpoints on the same line.
+    if (range && !/\d/.test(line.slice(range.index + range[0].length))) {
+      const mode = /THR|LANCER|JET/.test(range[0]) ? 'throw' : 'hand';
+      const [min,max] = range.slice(1).map(n => Number(n.replace(/[I|\[]/g,'1').replace(/O/g,'0')));
+      if (min > 0 && max >= min) {
+        if (damage[mode] && (min !== damage[mode].min || max !== damage[mode].max)) ambiguous.add(mode);
+        damage[mode] = {min,max};
+        matches.add('weapon');
+      }
+    }
+    // A skill, a chance to block on an affix or a numeric condition cannot
+    // identify a piece of equipment. Ignore named procs and charges too.
+    if (/[+%] *\d|\d *%|\b\d+ (?:TO|A|AU|AUX)\b|\b(?:SKILLS?|COMPETENCES?|ONLY|UNIQUEMENT|CHARGES|MASTERY)\b/.test(line) &&
+        !/(?:CHANCE T[OE] BL[OE]CK|SMITE DAMAGE|KICK DAMAGE|THR[OE]W(?:ING)? DAMAGE)/.test(line)) continue;
+    const label = line.replace(/^[^A-Z]+|[^A-Z0-9]+$/g,'').replace(/ +/g,' ');
+    const match = slotPatterns.find(([,pattern]) => pattern.test(label));
+    if (match) matches.add(match[0]);
+    const type = weaponTypes.find(([,pattern]) => pattern.test(label));
+    if (type) {
+      types.add(type[0]);
+      matches.add('weapon');
+    }
+  }
+  for (const mode of ambiguous) delete damage[mode];
+  const slot = Object.keys(damage).length ? 'weapon' : matches.size === 1 ? [...matches][0] : 'general';
+  const weaponType = damage.throw || types.has('throw') ? 'throw' : types.size === 1 ? [...types][0] : null;
+  return {slot, damage, weaponType};
+}
+
+function scoreItem(raw, archetype = 'melee', context = {}) {
+  const reading = readItem(raw);
+  const equipment = readEquipment(raw,context.heading);
+  return {...reading, ...rating.evaluate(reading, archetype, context, equipment)};
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = {cleanOcrText, normalizeText, fixCommonOcrMistakes, readEquipment, readItem, scoreItem, labels};
+}

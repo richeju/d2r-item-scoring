@@ -1,139 +1,122 @@
 # D2R Item Scoring
 
-Évalue les bonus d’un objet de Diablo II Resurrected à partir de texte ou d’une capture en français ou en anglais.
+Évalue un objet de Diablo II Resurrected à partir de texte ou d’une capture en français ou en anglais. La note sur 100 estime l’utilité des bonus reconnus pour le profil choisi. Les poids sont des choix de conception de cette application. Ils ne donnent ni une valeur d’échange ni un classement officiel.
 
-## Utilisation
+## Essayer
 
-1. Ouvrir `index.html` dans un navigateur moderne en gardant `app.js`, `scoring.js`, `tooltip.js` et `style.css` dans le même dossier. Aucune installation requise.
-2. Choisir **Corps à corps** ou **Lanceur de sorts**.
-3. Coller une capture avec ⌘V ou Ctrl+V, déposer une image, ou saisir un bonus par ligne. Préférer une infobulle par image. Recadrer si plusieurs objets apparaissent.
-4. Vérifier les chiffres et les bonus reconnus dans le tableau. La saisie et le changement de profil recalculent immédiatement le score. **Détails de lecture** conserve le texte reconnu avant correction.
-5. Pour essayer sans capture, cliquer sur **Voir un exemple** lorsque le formulaire est vide. Pour tester la lecture réelle, déposer [l’infobulle Stone Buckle](tests/fixtures/stone-buckle.png) dans l’application.
+1. Ouvrir `index.html` dans un navigateur moderne. Garder `rating.js`, `scoring.js`, `tooltip.js`, `app.js` et `style.css` dans le même dossier.
+2. Choisir **Corps à corps**, **Lanceur de sorts**, **Lancer d’armes** ou **Arc et arbalète**.
+3. Coller une capture avec ⌘V ou Ctrl+V, déposer une image ou saisir un bonus par ligne. Inclure le type et les dégâts de l’arme si possible. **Voir un exemple** remplit le formulaire sans charger le moteur de lecture.
+4. Vérifier l’**emplacement** et les valeurs lues. L’en-tête sert à identifier l’emplacement et la plage de dégâts. Si la détection échoue, sélectionner l’emplacement à la main. Le barème général reste disponible.
+5. Ouvrir **Mon personnage** pour préciser la classe, les paliers de vitesse et les résistances sans l’objet. Les réglages sont facultatifs.
+6. Cliquer sur **Garder pour comparer** et charger un autre objet. La référence garde ses propres valeurs. Un changement de profil ou de personnage recalcule les deux notes. **Effacer** retire l’objet courant, **Retirer** supprime la référence. Le rechargement de la page vide cette mémoire locale.
 
-## Exemple Stone Buckle
+## Barème
 
-| Bonus | Valeur | Corps à corps | Lanceur de sorts |
-|---|---:|---:|---:|
-| Score d’attaque | +15 | 30 | 0 |
-| Défense améliorée | +24 % | 48 | 24 |
-| Force | +2 | 12 | 0 |
-| Endurance maximale | +8 | 8 | 4 |
-| Résistance à la foudre | +8 % | 80 | 96 |
-| **Total** | | **178** | **124** |
+| Note | Appréciation |
+|---|---|
+| De 0 à moins de 25 | Faible |
+| De 25 à moins de 50 | Correct |
+| De 50 à moins de 80 | Bon |
+| De 80 à 100 | Excellent |
 
-Dans cette police, le 5 a un trait horizontal en haut. Comparer le dernier chiffre de +15 avec le 5 des 25 points de force requis et le 6 de la durabilité maximale de 16. Ces deux repères figurent aussi dans le [tableau des ceintures de Blizzard](https://classic.battle.net/diablo2exp/items/normal/belts.shtml). Un +16 saisi manuellement reste à +16 et donne 180 points en mêlée.
+Le **poids** est le maximum de points qu’un bonus peut apporter. Le **repère** indique la valeur qui donne ce maximum pour cet emplacement. Cocher **Voir les repères** sous le tableau pour les afficher. Pour une ligne ordinaire, le calcul est `poids × min(1, valeur utile / repère)`. Les points sont arrondis au dixième par ligne, puis additionnés. La note est plafonnée à 100 et le total initial reste visible en cas de dépassement.
 
-Les dégâts renvoyés et le rayon lumineux apparaissent dans **Effets hors barème**. Les prérequis, la durabilité et la défense de base sont exclus du calcul.
+Sur un anneau, 40 points de vie ont un poids de 25. Un bonus de 20 points de vie apporte donc 12,5 points. Sur une ceinture, la même vie se compare au repère de 60 et au poids de 28. Les repères ne sont pas des limites de génération d’objets.
 
-## Exemple Howltusk
+| Exemple, emplacement général | Corps à corps | Sorts |
+|---|---:|---:|
+| +2 à toutes les compétences | 22 | 32 |
+| +6 au mana | 0,2 | 0,5 |
+| +80 % de défense améliorée | 1,6 | 1,2 |
+| +10 % au feu, sans plafonnement | 3 | 3 |
+| +10 % à toutes les résistances, sans plafonnement | 12 | 12 |
+| +20 % de vitesse d’attaque, sans palier renseigné | 22 | 0 |
+| +20 % de vitesse de lancement, sans palier renseigné | 0 | 26 |
 
-Sur l’infobulle testée, les sept effets sont reconnus. Trois entrent dans le tableau.
+Les 27 catégories de bonus, les repères généraux et les exceptions par emplacement sont définis dans [rating.js](rating.js). Le tableau montre aussi les bonus reconnus de poids nul. La note ne tient pas compte du niveau du personnage. Un objet pratique au début de la partie peut obtenir une note basse.
 
-| Bonus | Valeur | Corps à corps | Lanceur de sorts |
-|---|---:|---:|---:|
-| Défense améliorée | +80 % | 160 | 80 |
-| Dextérité | +5 | 20 | 0 |
-| Maîtrise du lancer | +2 | 24 | 30 |
-| **Total** | | **204** | **110** |
+### Compétences, attaques et résistances
 
-Le calcul applique le coefficient des compétences à la [Maîtrise du lancer](https://classic.battle.net/diablo2exp/skills/barbarian-combatmasteries.shtml). L’avantage en jeu dépend de l’utilisation d’armes de lancer. Les valeurs proviennent du texte lu, indépendamment du nom du casque.
+- Les compétences de classe sont supposées utilisables quand la classe reste libre. Le choix de la classe écarte les restrictions reconnues qui ne correspondent pas. Si plusieurs lignes sont présentes, seul le plus haut bonus compatible compte. La [maîtrise du lancer](https://classic.battle.net/diablo2exp/items/normal/throw.shtml) ne contribue qu’au profil de lancer. Les compétences d’arc demandent le profil d’arc.
+- Le score d’attaque général en points est prioritaire sur le pourcentage. Un bonus contre les démons ou les morts-vivants reste visible et ne compte pas dans l’évaluation générale. Le résultat ne dépend donc plus de l’ordre de ces deux lignes.
+- Une résistance globale s’applique au feu, au froid, à la foudre et au poison. Le calcul mesure le gain effectif de chaque élément après combinaison des bonus. Le plafond est de 75 % par défaut, réglable séparément jusqu’à 95 %. [Règles de résistance de Blizzard](https://classic.battle.net/diablo2exp/basics/resistances.shtml)
+- Saisir si possible les valeurs non plafonnées, après les pénalités de difficulté et sans l’objet. Une augmentation du plafond peut rendre un excédent utile. Les pénalités élémentaires reconnues sur l’objet diminuent la contribution totale des résistances, avec un minimum de zéro. Une réduction des résistances ennemies ne pénalise pas le porteur.
 
-Le détail hors barème affiche la fuite du monstre touché (25 %), le recul, la réduction des dégâts magiques (2) et la récupération de mana selon les dégâts subis (35 %). Ces deux derniers effets n’augmentent ni la réduction des dégâts physiques ni la réserve de mana.
+### Paliers
 
-## Exemple Bone Rend
+**Sorts (FCR)** · Choisir la classe et renseigner la vitesse sans l’objet, même si elle vaut zéro. Le prochain palier est alors calculé automatiquement. Les valeurs sont celles des formes humaines. L’option **Sorcière · Foudre / Chaîne d’éclairs** a sa propre table. Par exemple, avec 95 % et un anneau à 10 %, la sorcière standard franchit 105 %. Pour Foudre, elle reste sous 117 %. Un objectif saisi à la main est prioritaire. [Tableaux de vitesse de lancement](https://d2r.guide/)
 
-Sur la capture testée, l’infobulle de la grande hache contient treize lignes bleues. Sept entrent dans le tableau. Les dégâts élémentaires utilisent le minimum de chaque plage.
+**Attaques (IAS)** · Le palier dépend notamment de la classe, de l’arme et de la compétence. Saisir le total hors objet et le prochain palier correspondant à l’attaque utilisée. Pour comparer des armes différentes, préférer les cadences finales respectives. [Mécanique des paliers](https://d2r.org/tools/breakpoints) et [calculateur de vitesse](https://warren1001.github.io/IAS_Calculator/)
 
-| Bonus | Valeur | Corps à corps | Lanceur de sorts |
-|---|---:|---:|---:|
-| Dégâts augmentés | +61 % | 488 | 0 |
-| Score d’attaque contre les morts-vivants | +50 | 100 | 0 |
-| Réduction des dégâts | 7 | 84 | 42 |
-| Vol de vie | 3 % | 30 | 0 |
-| Dégâts de froid | 3 à 14 | 6 | 12 |
-| Dégâts de foudre | 1 à 8 | 2 | 4 |
-| Dégâts de feu | 1 à 4 | 2 | 4 |
-| **Total** | | **712** | **62** |
+Sans palier connu, la note est proportionnelle au bonus. Avec un palier, l’objet doit le franchir pour obtenir des points. Le franchissement débloque 60 % du poids, puis les 40 % restants dépendent de la fraction du repère atteinte. Cette répartition est un choix de notation. Un palier déjà atteint avant d’équiper l’objet ne donne aucun point supplémentaire.
 
-Le barème conserve le premier bonus au score d’attaque. Une note précise que les +50 contre les morts-vivants comptent et que le +32 général est exclu. L’ordre de ces deux lignes influence donc le résultat. Les dégâts contre les morts-vivants (175 %), le vol de mana (3 %), la réduction des dégâts magiques (2), le recul et les trois châsses restent visibles hors barème.
+### Armes
 
-## Interprétation
+La plage physique de l’arme donne les dégâts moyens par coup. Saisir **Attaques/s** pour utiliser la moyenne multipliée par la cadence finale. Les mentions « rapide » et « très rapide » ne suffisent pas pour en déduire une cadence. Les données de lancer et de mêlée sont séparées. Une famille d’armes reconnue et incompatible avec l’attaque choisie est signalée **Hors profil**.
 
-Chaque ligne vaut la valeur détectée multipliée par le poids du profil. Les coefficients et les seuils sont définis dans `scoring.js`. Les bonus de poids nul restent visibles. Le calcul retient le premier bonus reconnu de chaque catégorie et le minimum des plages de dégâts. Il additionne les résistances élémentaires et compte une seule fois la résistance globale.
+Le calcul utilise les dégâts affichés de l’arme une seule fois. Il exclut alors les pourcentages de dégâts augmentés et les dégâts physiques déjà intégrés à sa plage. Le modificateur fixe `Damage +X` est ajouté à la moyenne, comme sur Grief. Quand la cadence finale est connue, la vitesse d’attaque ne rapporte pas de points séparés. [Calcul des dégâts sur arme](https://d2runewizard.com/articles/mechanics/damage-calculation) et [modificateur Damage +](https://www.theamazonbasin.com/wiki/index.php/Damage_%2B)
 
-Si un catalogue indique plusieurs valeurs possibles, par exemple 150 à 200 % de dégâts améliorés, vérifier les **valeurs variables** et saisir la valeur de l’objet. Les plafonds de résistance, les points de défense fixes et les effets sans coefficient ne rapportent aucun point. Les bonus qui dépendent de la cible peuvent être comptés à leur valeur affichée. Un avertissement le précise lorsqu’une condition est reconnue.
+Sans plage physique, seuls les bonus sont évalués. Une plage de dégâts ajoutés utilise sa moyenne. Un bonus sur le minimum ou le maximum seul contribue pour moitié. Les éléments sont évalués séparément. La cadence ne multiplie pas le poison. L’indication par seconde couvre la composante physique de l’arme avant les compétences, les chances de toucher et les défenses adverses.
 
-Ce score indicatif ne modélise ni les paliers, ni les synergies, ni la valeur marchande. Les pénalités ne sont pas déduites. Les formulations inconnues, les lignes coupées et les erreurs de lecture peuvent changer le résultat. Comparer des objets du même emplacement et vérifier les valeurs avant toute décision.
+## Trois exemples
 
-## Reconnaissance d’image
+Notes sans classe, résistances initiales à zéro, aucun palier ni cadence renseignés.
 
-Le navigateur repère les lignes de bonus, sélectionne la zone à lire et agrandit le texte. Il peut aussi redresser une photo légèrement inclinée ou tournée de côté. La lecture standard reste disponible si la détection échoue.
+| Objet | Emplacement | Corps à corps | Sorts | Lancer | Arc |
+|---|---|---:|---:|---:|---:|
+| [Stone Buckle](tests/fixtures/stone-buckle.png) | Ceinture | 7 | 5 | 7 | 7 |
+| Howltusk | Casque | 4,9 | 2,5 | 30,9 | 5,9 |
+| Bone Rend | Arme | 16,3 | 3,3 | Hors profil | Hors profil |
 
-Deux lectures de la zone sélectionnée sont comparées à des tailles ou contrastes différents. L’application peut privilégier une lecture plus complète ou en demander une troisième pour départager les chiffres. Le choix reste indépendant du profil. **Agrandir la zone de lecture** permet de vérifier les nombres. **Détails de lecture** donne les textes bruts et les bonus retenus.
+- **Stone Buckle** donne en mêlée 3,6 points de résistance à la foudre, 1,5 de force, 1,3 de score d’attaque, 0,5 de défense améliorée et 0,1 d’endurance. L’infobulle contient +15 au score d’attaque et +8 d’endurance.
+- **Howltusk** conserve les sept effets reconnus. En mêlée, les +5 en dextérité donnent 3,3 points et les +80 % de défense améliorée donnent 1,6 point. La récupération de mana selon les dégâts subis ne gonfle pas la réserve de mana.
+- **Bone Rend** conserve les treize effets. Les 14 à 48 dégâts à deux mains donnent 31 en moyenne. Les +61 % de dégâts augmentés y sont déjà inclus. Les +32 au score d’attaque général comptent, les +50 contre les morts-vivants restent indiqués à part. Une capture limitée aux lignes bleues demande de préciser **Arme** et la plage physique pour obtenir la même note.
 
-Lorsque chaque ligne de l’image correspond à une ligne de texte, **Lignes à vérifier** signale les effets que l’application n’a pas compris. Cliquer sur une ligne sélectionne son texte dans l’éditeur. Le score et la liste se mettent à jour pendant la correction.
+## Lecture et limites
 
-Pour les longs blocs peu contrastés en police classique, l’application isole les lignes bleues de l’inventaire et les compare à deux échelles. Elle examine la forme des chiffres pour distinguer le 3 du 8 et le 5 du 6. Ces corrections visuelles ne s’appliquent pas aux valeurs numériques saisies au clavier. Une alerte signale les chiffres ambigus et les écarts entre lectures. Plusieurs lectures peuvent faire la même erreur. Recadrer sans changer la résolution aide à préserver la forme des chiffres.
+La lecture d’image s’effectue localement dans le navigateur. Tesseract.js 5.1.1, le moteur WebAssembly et les données de langue anglaises et françaises sont chargés à la demande depuis jsDelivr. L’application n’envoie pas la capture à un serveur. La saisie manuelle fonctionne hors ligne.
 
-Le navigateur charge Tesseract.js 5.1.1 à la demande depuis jsDelivr, avec le moteur WebAssembly et les données de langue anglaises et françaises. La reconnaissance s’exécute localement. L’application n’envoie pas la capture à un serveur. Prévoir une connexion pour le téléchargement des ressources. La saisie manuelle fonctionne hors ligne.
+Le navigateur cherche les lignes de bonus, les agrandit et redresse les photos légèrement inclinées ou tournées. Deux lectures à des tailles ou contrastes différents peuvent être départagées par une troisième. Le choix est indépendant du profil. L’en-tête est traité séparément pour empêcher les prérequis, la durabilité ou le texte autour de la capture d’ajouter des points. Sur les infobulles courtes, le cadrage se resserre si l’inventaire est trop lumineux. Si cette lecture échoue, l’application recherche aussi le type de l’objet dans le texte principal.
+
+**Agrandir la zone de lecture**, **Détails de lecture** et **Lignes à vérifier** aident à comparer les résultats à l’image. Pour la police classique, des contrôles de forme distinguent notamment les chiffres 3 et 8, 5 et 6. Plusieurs lectures peuvent faire la même erreur. Vérifier les chiffres, la classe et l’emplacement. Pour une plage de valeurs possibles sur une fiche de catalogue, entrer le jet exact.
+
+La majorité des catégories gardent la première valeur reconnue. Le calcul ne simule pas toutes les restrictions d’équipement, les synergies, les déclenchements de sorts, les effets conditionnels ou les malus. Les effets hors barème restent visibles lorsqu’ils sont reconnus. Un texte tronqué ou une formulation inconnue peut produire une note partielle.
 
 ## Vérification
 
-Avec Node.js 20 ou plus récent, lancer `npm test` depuis la racine du dépôt. Aucune dépendance à installer. Les tests appellent le même calcul que la page et couvrent les 27 catégories de bonus pour les deux profils.
+Avec Node.js 20 ou plus récent, lancer `npm test` sans installation. La suite vérifie le calcul, les seuils, les cas limites de lecture et les notes attendues sur les quatre profils. Les [100 références publiques](tests/series.json) et [9 cas particuliers](tests/special.json) incluent des transcriptions simplifiées pour rejouer le barème hors ligne. Les champs `expected` conservent les valeurs brutes du premier relevé. Les transcriptions précisent entre autres les éléments des résistances, les bornes des dégâts et les unités.
 
-Pour tester la lecture d’images avec accès Internet, exécuter les commandes suivantes depuis le dossier du projet.
+Pour les tests en navigateur, installer Playwright et ses deux moteurs.
 
 ```sh
 npm ci
 npx playwright install chromium webkit
+npm run test:ui
 npm run test:ocr
 ```
 
-Dans Chromium et WebKit, le test importe le PNG de Stone Buckle seul et dans un cadre de 1 080 × 850 pixels. Il vérifie les cinq lignes, les deux effets hors barème, le changement de profil et les modifications manuelles de l’endurance et du score d’attaque. Il génère aussi des images des sept lignes de Howltusk et des treize lignes de Bone Rend pour vérifier les deux scores, la correction d’une ligne mal lue et l’affichage sur écran étroit. Playwright n’est utilisé que pour les tests.
-
-Pour rejouer le test avec la capture originale de Bone Rend (313 × 466 pixels), préciser son chemin local. Le test vérifie alors les treize lignes reconnues, y compris les bornes supérieures des plages de dégâts. Le PNG reste en dehors du dépôt.
+Le test d’interface est hors ligne. Il couvre la comparaison, les paliers, le changement de classe, les plafonds, l’effacement et la mise en page jusqu’à 320 pixels. Le test d’image nécessite Internet pour le moteur. Il lit Stone Buckle seul puis dans un cadre plus large, et des images générées avec les bonus de Howltusk et Bone Rend. L’original privé de la hache peut remplacer l’image générée.
 
 ```sh
 D2R_BONE_REND=/chemin/vers/bone-rend.png npm run test:ocr
 ```
 
-Pour vérifier la lecture dans le navigateur, importer une image contenant les trois lignes suivantes.
-
-```text
-+16 à la force
-+26 à la vie
-Résistance au feu +8%
-```
-
-Le profil corps à corps donne 254 points (96 + 78 + 80). Le lanceur de sorts donne 200 points (0 + 104 + 96). Vérifier aussi qu’un effacement ou une saisie pendant la lecture empêche l’ancien résultat de remplacer le nouveau texte.
-
-### Rejouer les tests sur 100 captures publiques
-
-[Le fichier de référence](tests/series.json) donne la page source, l’adresse de chaque image, son empreinte SHA-256, les bonus relevés à la main et les scores des deux profils. Les images de tiers restent hors du dépôt. Après l’installation de Playwright décrite plus haut, ces commandes lancent les vérifications.
+### Rejouer les captures publiques
 
 ```sh
 npm run test:series -- --download
 npm run test:series -- --webkit
-```
-
-La première commande télécharge les fichiers manquants dans `tests/.cache/` et lance Chromium. La seconde relit les mêmes fichiers avec WebKit. Une image absente, modifiée ou indisponible est comptée comme non vérifiée et la commande renvoie un code d’erreur. Les annonces en ligne peuvent expirer. Un écart est signalé même si les deux scores concordent par hasard.
-
-Pour tester seulement quelques objets ou utiliser une copie locale du jeu de données, préciser les fichiers ou le dossier.
-
-```sh
-npm run test:series -- --download jht0.jpg finalh0.png extra14.png
-npm run test:series -- --images /chemin/vers/mes-captures --webkit
-```
-
-Le corpus comprend 26 infobulles en français et 74 en anglais. Le contrôle porte sur 436 valeurs réparties entre les catégories du barème. Une résistance globale et la somme de plusieurs résistances élémentaires sont toutes deux évaluées dans la catégorie des résistances. Le nom de l’objet et les effets hors barème sont exclus de ce décompte.
-
-Le dernier lot de dix captures anglaises a donné neuf lectures exactes sur dix dans chaque navigateur avant la dernière correction. Le niveau du sort Life Tap sur [Exile](https://i.imgur.com/HFEi0cI.png) avait ajouté cinq points de vie fictifs. Après correction, les deux navigateurs ont retrouvé les valeurs des 100 captures et leurs scores. Les images constituent désormais des tests de régression. Le résultat ne prédit pas la précision sur de nouvelles captures.
-
-### Cas particuliers
-
-Les neuf images de [cette série séparée](tests/special.json) vérifient les illustrations sans bonus, les planches de plusieurs objets, les valeurs variables et la lecture d’un véritable 6. Les trois planches doivent déclencher une demande de recadrage. Les deux illustrations sans statistiques doivent laisser le score vide.
-
-```sh
 npm run test:series -- --special --download
 npm run test:series -- --special --webkit
 ```
+
+Les images de tiers restent hors du dépôt. Le téléchargement est facultatif. Les URL publiques peuvent expirer. Les fichiers sont vérifiés par leur empreinte SHA-256, puis réutilisés depuis `tests/.cache/`. Un fichier absent ou modifié compte comme non vérifié et fait échouer la commande. Pour choisir une copie locale ou un sous-ensemble, utiliser par exemple la commande suivante.
+
+```sh
+npm run test:series -- --images /chemin/vers/mes-captures jht0.jpg finalh0.png extra14.png
+```
+
+Le lot principal comporte 26 infobulles en français et 74 en anglais. Pour chaque capture, le test laisse l’emplacement en mode automatique et les champs de dégâts vides. Il compare les 436 valeurs brutes, les détails utiles au calcul, les notes et les tableaux affichés. Un emplacement attendu ou une plage physique manquante ou erronée suffit à faire échouer le contrôle. Les neuf cas particuliers couvrent les images sans bonus, les planches de plusieurs objets, les valeurs variables et un véritable 6.
+
+Ces images servent à suivre les régressions. La distribution des notes dépend des objets choisis et ne prédit ni la qualité d’une future capture ni la valeur réelle d’un équipement.

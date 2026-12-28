@@ -5,6 +5,7 @@ const input = byId('ocrInput');
 const preview = byId('preview');
 const drop = byId('drop');
 const format = value => value.toLocaleString('fr-FR');
+let heading = '';
 let original = '';
 let verification = '';
 let tieBreak = '';
@@ -25,7 +26,7 @@ function showLinesToCheck(effectCount) {
   for (const match of lines) {
     const [line] = match;
     const {index} = match;
-    const item = scoreItem(line);
+    const item = readItem(line);
     if (item.effectCount || item.variable.length) continue;
     const button = document.createElement('button');
     button.type = 'button';
@@ -42,28 +43,185 @@ function showLinesToCheck(effectCount) {
   }
 }
 
-function render() {
-  const {normalized, stats, resistances, variable, notes, contributions, unweighted, effectCount, score, summary} = scoreItem(input.value, byId('archetype').value);
-  byId('example').hidden = Boolean(input.value || preview.hasAttribute('src'));
+let pinned;
+let weaponInputs = {};
+const weaponMode = () => byId('archetype').value === 'throw' ? 'throw' : 'hand';
+const profileSelect = byId('archetype');
+const slotSelect = byId('slot');
+const characterForm = byId('characterForm');
+const number = id => byId(id).value === '' ? undefined : byId(id).valueAsNumber;
+
+for (const [key,label] of Object.entries(rating.profiles)) profileSelect.add(new Option(label,key));
+for (const [key,label] of Object.entries(rating.slots)) slotSelect.add(new Option(label,key));
+for (const [key,label] of Object.entries(rating.elements)) {
+  const title = document.createElement('span');
+  title.textContent = label;
+  byId('resFields').append(title);
+  for (const cap of [false,true]) {
+    const field = document.createElement('input');
+    field.type = 'number';
+    field.id = (cap ? 'cap-' : 'res-')+key;
+    field.min = cap ? 75 : -100;
+    field.max = cap ? 95 : 999;
+    field.placeholder = cap ? '75' : '0';
+    field.setAttribute('aria-label', label+(cap ? ' · plafond en %' : ' · résistance actuelle en %'));
+    byId('resFields').append(field);
+  }
+}
+
+function characterContext() {
+  const values = prefix => Object.fromEntries(Object.keys(rating.elements).map(el => [el,number(prefix+el)]));
+  const speed = key => ({before:number(key+'Before'), target:number(key+'Target')});
+  return {
+    character:byId('character').value,
+    resistances:values('res-'), caps:values('cap-'), fcr:speed('fcr'), ias:speed('ias')
+  };
+}
+
+function itemContext() {
+  return {slot:slotSelect.value, heading, weapon:weaponInputs[weaponMode()] || {}};
+}
+
+function showText(id, text) {
+  const node = byId(id);
+  node.hidden = !text;
+  node.textContent = text;
+}
+
+function showCharacter(context) {
+  const caster = profileSelect.value === 'caster';
+  byId('attackFields').hidden = caster;
+  byId('castFields').hidden = !caster;
+  const before = context.fcr.before;
+  const stops = rating.casting[context.character];
+  const next = stops?.find(step => step > before);
+  byId('fcrTarget').placeholder = next ? String(next) : 'Facultatif';
+  byId('castHint').textContent = stops ?
+    'Paliers en % · '+stops.join(' / ')+'. Indique ta vitesse actuelle pour utiliser le prochain palier, ou saisis un objectif.' :
+    'Choisis ta classe et indique ta vitesse actuelle pour calculer le prochain palier. Tu peux aussi saisir un objectif.';
+  const summary = [];
+  if (context.character) summary.push(byId('character').selectedOptions[0].textContent);
+  const target = caster ? context.fcr.target ?? next : context.ias.target;
+  if (target) summary.push((caster ? 'FCR ' : 'IAS ')+target+' %');
+  if (byId('resFields').querySelector('input:not(:placeholder-shown)')) summary.push('Résistances ajustées');
+  byId('settingsHint').textContent = summary.join(' · ') || 'Classe, paliers et résistances';
+}
+
+function showWeapon(item, context) {
+  const {equipment, weapon} = item;
+  const visible = item.slot === 'weapon' && !item.incompatible && profileSelect.value !== 'caster';
+  byId('weaponFields').hidden = !visible;
+  if (!visible) return;
+  const range = equipment.damage[profileSelect.value === 'throw' ? 'throw' : 'hand'];
+  byId('weaponMin').placeholder = range?.min ?? 'Min.';
+  byId('weaponMax').placeholder = range?.max ?? 'Max.';
+  const hint = byId('weaponHint');
+  const incomplete = !weapon && (context.weapon.min != null || context.weapon.max != null);
+  hint.classList.toggle('error', incomplete);
+  if (incomplete) {
+    hint.textContent = 'Vérifie les deux bornes. Le maximum doit être au moins égal au minimum.';
+  } else if (!weapon) {
+    hint.textContent = 'Saisis la plage physique affichée sur l’arme. Sans elle, la note estime seulement les bonus.';
+  } else {
+    const extra = weapon.extra ? ' (bonus fixe de '+format(weapon.extra)+' inclus)' : '';
+    hint.textContent = format(weapon.average)+' par coup'+extra+
+      (weapon.aps ? ' · '+format(weapon.dps)+' dégâts physiques/s avant les bonus du personnage.' :
+        '. Renseigne la cadence finale pour comparer les dégâts par seconde.');
+  }
+}
+
+function showComparison(item, character) {
+  byId('pin').hidden = !item.contributions.length;
+  byId('pin').textContent = pinned ? 'Remplacer la référence' : 'Garder pour comparer';
+  byId('comparison').hidden = !pinned;
+  if (!pinned) return;
+  const ref = scoreItem(pinned.text,profileSelect.value,
+    {...character, ...pinned.context, weapon:pinned.weapons[weaponMode()]});
+  byId('reference').textContent = 'Référence · '+rating.slots[ref.slot]+' · '+format(ref.score)+' / 100';
+  const difference = byId('difference');
+  difference.className = '';
+  if (!item.contributions.length) {
+    difference.textContent = 'Ajoute un autre objet pour comparer les notes.';
+  } else if (item.incompatible || ref.incompatible) {
+    difference.textContent = 'Choisis deux armes compatibles avec le profil.';
+  } else if (item.slot !== ref.slot) {
+    difference.textContent = 'Choisis deux objets du même emplacement pour calculer l’écart.';
+  } else if (profileSelect.value !== 'caster' &&
+      (!!item.weapon !== !!ref.weapon || !!item.weapon?.aps !== !!ref.weapon?.aps)) {
+    difference.textContent = 'Utilise les mêmes données pour les deux armes, par coup ou par seconde.';
+  } else {
+    const delta = Math.round((item.score-ref.score)*10)/10;
+    const signed = n => (n>0 ? '+' : '')+format(n);
+    const rate = item.weapon?.aps;
+    let details = '';
+    if (item.weapon && ref.weapon && profileSelect.value !== 'caster') {
+      const damage = rate ? item.weapon.dps-ref.weapon.dps : item.weapon.average-ref.weapon.average;
+      details = ' · '+signed(damage)+(rate ? ' dégâts/s' : ' dégâts par coup');
+    }
+    difference.textContent = (delta ? signed(delta)+' point'+(Math.abs(delta)>1 ? 's' : '') : 'Même note')+details;
+    if (delta) difference.className = delta>0 ? 'evaluation-strong' : 'evaluation-poor';
+  }
+}
+
+function showTable(contributions) {
   const table = byId('detailsTable');
   const body = table.tBodies[0];
   body.replaceChildren();
-  table.hidden = contributions.length === 0;
-  for (const {label, value, weight, subtotal} of contributions) {
+  byId('explain').hidden = table.hidden = contributions.length === 0;
+  for (const {key, label, display, weight, subtotal, reason, reference, unit} of contributions) {
     const row = body.insertRow();
-    for (const field of [label, format(value), format(weight), format(subtotal)]) {
-      row.insertCell().textContent = field;
+    row.dataset.key = key;
+    const cell = row.insertCell();
+    const title = document.createElement('span');
+    title.textContent = label;
+    cell.append(title);
+    if (reason) {
+      const note = document.createElement('div');
+      note.className = 'reason';
+      note.textContent = reason;
+      cell.append(note);
     }
+    if (weight) {
+      const detail = document.createElement('div');
+      detail.className = 'rule';
+      detail.textContent = 'Repère de '+format(reference)+unit;
+      cell.append(detail);
+    }
+    for (const field of [display, format(weight), format(subtotal)]) row.insertCell().textContent = field;
   }
-  const breakdown = byId('resistanceBreakdown');
-  breakdown.hidden = resistances.length < 2;
-  breakdown.textContent = resistances.map(r => r.label + ' +' + format(r.value) + ' %').join(' · ');
-  const ranges = byId('variable');
-  ranges.hidden = !variable.length;
-  ranges.textContent = variable.length ? 'Valeurs variables exclues du score (' +
-    variable.join(', ') + '). Saisis les valeurs exactes de ton objet.' : '';
-  byId('scoreNotes').hidden = !notes.length;
-  byId('scoreNotes').textContent = notes.join(' ');
+}
+
+function render() {
+  const character = characterContext();
+  const context = itemContext();
+  const item = scoreItem(input.value, profileSelect.value, {...character,...context});
+  const {normalized, stats, variable, notes, contributions, unweighted, effectCount, score, summary} = item;
+  const hasScore = contributions.length > 0;
+  byId('example').hidden = Boolean(input.value || preview.hasAttribute('src'));
+  slotSelect.options[0].textContent = item.equipment.slot === 'general' ? 'Automatique' :
+    'Auto · '+rating.slots[item.equipment.slot];
+  const slotHint = item.slot === 'general' && slotSelect.value === 'auto' ?
+    'Barème général. Choisis l’emplacement pour affiner la note.' :
+    item.equipment.slot !== 'general' && item.equipment.slot !== item.slot ?
+      'Emplacement détecté « '+rating.slots[item.equipment.slot]+' ». Le calcul utilise « '+rating.slots[item.slot]+' ».' : '';
+  showText('slotHint',hasScore ? slotHint : '');
+  showCharacter(character);
+  showWeapon(item,context);
+  showComparison(item,character);
+  showTable(contributions);
+  showText('resistanceBreakdown',item.elementsUsed.map(r => {
+    const change = (r.added >= 0 ? '+' : '')+format(r.added)+' %';
+    const cap = r.increase ? 'plafond +'+format(r.increase)+' %' : '';
+    const raw = [r.added ? change : '',cap].filter(Boolean).join(', ');
+    return r.label+' ('+raw+') '+format(Math.min(r.before,r.cap))+' → '+format(r.after)+' %'+
+      (r.after === r.afterCap ? ' au plafond' : '');
+  }).join('\n'));
+  showText('variable',variable.length ? 'Valeurs variables exclues du score (' +
+    variable.join(', ') + '). Saisis les valeurs exactes de ton objet.' : '');
+  if ([...document.querySelectorAll('input:invalid')].some(field => !field.closest('[hidden]'))) {
+    notes.push('Vérifie les champs signalés dans les réglages. La note est provisoire.');
+  }
+  showText('scoreNotes',notes.join(' '));
   byId('unweighted').hidden = !unweighted.length;
   byId('otherEffects').replaceChildren(...unweighted.map(label => {
     const effect = document.createElement('li');
@@ -71,15 +229,23 @@ function render() {
     return effect;
   }));
   showLinesToCheck(effectCount);
-  byId('result').textContent = table.hidden ? '—' : format(score) + ' pts';
-  const evaluation = byId('evaluation');
-  evaluation.className = table.hidden ? '' : summary.className;
-  evaluation.textContent = !table.hidden ? summary.message :
-    unweighted.length ? 'Les effets reconnus sont hors barème pour les deux profils.' :
+  byId('result').textContent = hasScore ? format(score) : '—';
+  if (hasScore) {
+    const scale = document.createElement('span');
+    scale.textContent = ' / 100';
+    byId('result').append(scale);
+  }
+  byId('tier').className = summary.className;
+  showText('tier',hasScore ? summary.label : '');
+  byId('scale').hidden = !hasScore;
+  byId('meter').style.width = score+'%';
+  showText('evaluation',hasScore ? '' :
+    unweighted.length ? 'Les effets reconnus sont hors barème.' :
     input.value.trim() ? 'Aucun bonus du barème reconnu. Vérifie le texte et les valeurs.' :
-    'Ajoute une capture ou saisis les bonus de ton objet.';
+    'Ajoute une capture ou saisis les bonus de ton objet.');
   byId('debugLog').textContent = [
     'Lecture originale', original || '—',
+    ...(heading ? ['En-tête de l’objet', heading] : []),
     ...(verification ? ['Seconde lecture', verification] : []),
     ...(tieBreak ? ['Lecture de contrôle', tieBreak] : []),
     'Texte normalisé', normalized || '—',
@@ -97,14 +263,21 @@ function compareReadings(first, second, lineCount) {
   for (const [key, a] of Object.entries(first.stats)) {
     const b = second.stats[key];
     if (a === b) continue;
-    const row = first.contributions.find(row => row.key === key) ||
-      second.contributions.find(row => row.key === key);
+    const row = first.bonuses.find(row => row.key === key) ||
+      second.bonuses.find(row => row.key === key);
     const values = a && b ? format(a) + ' ou ' + format(b) : 'une seule lecture';
     checks.push('« ' + (row?.label || labels[key]) + ' » (' + values + ')');
   }
   if (first.stats.res === second.stats.res &&
-      JSON.stringify(first.resistances) !== JSON.stringify(second.resistances)) {
+      (JSON.stringify(first.resistances) !== JSON.stringify(second.resistances) ||
+       JSON.stringify(first.resistanceChanges) !== JSON.stringify(second.resistanceChanges))) {
     checks.push('la répartition des résistances');
+  }
+  for (const [key,range] of Object.entries(first.ranges)) {
+    const other = second.ranges[key];
+    if (other && range[0] === other[0] && range[1] !== other[1]) {
+      checks.push('le maximum de « '+labels[key]+' » ('+range[1]+' ou '+other[1]+')');
+    }
   }
   if (checks.length) return 'Vérifie ' + checks.join(', ') + ' sur la capture.';
   if (first.effectCount < lineCount) {
@@ -126,15 +299,19 @@ function preferAlternate(first, second, expectedLines) {
       preservesValues(first, second) && first.variable.every(range => second.variable.includes(range));
   }
   return second.scoredLines > first.scoredLines && second.scoredLines <= expectedLines &&
-    first.contributions.every(({key}) => second.stats[key] > 0);
+    first.bonuses.every(({key}) => second.bonuses.some(other => other.key === key));
 }
 
 // Contrast changes on the pixel font can also change the shape of
 // small digits. Only replace that first pass if every known value stays.
 function preservesValues(first, second) {
-  return first.contributions.every(({key,value}) => key === 'res' || second.stats[key] === value) &&
+  return first.bonuses.every(({key,value}) => key === 'res' || second.stats[key] === value) &&
     first.resistances.every(({label,value}) =>
       second.resistances.some(other => other.label === label && other.value === value)) &&
+    Object.entries(first.resistanceChanges).every(([element,r]) =>
+      (!r.penalty || r.penalty === second.resistanceChanges[element].penalty) &&
+      (!r.increase || r.increase === second.resistanceChanges[element].increase)) &&
+    Object.entries(first.ranges).every(([key,range]) => second.ranges[key]?.[1] === range[1]) &&
     first.unweighted.every(effect => second.unweighted.includes(effect)) &&
     first.extraRatings.every(rating => second.extraRatings.includes(rating));
 }
@@ -159,8 +336,10 @@ function resetSelection() {
   if (preview.hasAttribute('src')) URL.revokeObjectURL(preview.src);
   preview.removeAttribute('src');
   preview.hidden = true;
-  original = verification = tieBreak = input.value = '';
+  heading = original = verification = tieBreak = input.value = '';
   detectedLines = 0;
+  weaponInputs = {};
+  setWeaponInputs();
   byId('review').open = false;
   byId('magnifier').hidden = true;
   byId('magnifier').open = false;
@@ -242,14 +421,14 @@ async function processImageBlob(file) {
     let {data} = await worker.recognize(tooltip?.canvas ?? file);
     if (signal.aborted) return;
     let text = cleanOcrText(readTooltip(data, tooltip));
-    if (tooltip?.reverse && scoreItem(text).effectCount < 2) {
+    if (tooltip?.reverse && readItem(text).effectCount < 2) {
       const other = tooltip.reverse();
       if (other?.canvas) {
         const second = await worker.recognize(other.canvas).catch(() => null);
         if (signal.aborted) return;
         if (second?.data.text) {
           const alternative = cleanOcrText(readTooltip(second.data, other));
-          if (scoreItem(alternative).effectCount > scoreItem(text).effectCount) {
+          if (readItem(alternative).effectCount > readItem(text).effectCount) {
             data = second.data;
             text = alternative;
             tooltip = other;
@@ -267,7 +446,7 @@ async function processImageBlob(file) {
         verification = check.data.text.trim();
         const alternate = cleanOcrText(readTooltip(check.data, tooltip, tooltip.comparison));
         const count = tooltip.lines.length;
-        const first = scoreItem(text), second = scoreItem(alternate);
+        const first = readItem(text), second = readItem(alternate);
         warning = compareReadings(first, second, count);
         let useAlternate = preferAlternate(first, second, count) &&
           (tooltip.adaptive || preservesValues(first, second));
@@ -280,7 +459,7 @@ async function processImageBlob(file) {
           if (vote?.data.text) {
             tieBreak = vote.data.text.trim();
             const controlText = cleanOcrText(readTooltip(vote.data, tooltip, control));
-            const third = scoreItem(controlText);
+            const third = readItem(controlText);
             if (preferAlternate(first, third, count) && preferAlternate(second, third, count)) {
               text = controlText;
               tooltip.canvas = control;
@@ -303,10 +482,31 @@ async function processImageBlob(file) {
       byId('ocrView').replaceChildren(tooltip.canvas);
       byId('magnifier').hidden = false;
     }
+    // Read the equipment type independently. Header noise must never change
+    // bonus selection, the line count, or the user's editable transcription.
+    const headerImage = tooltip?.heading(false);
+    if (headerImage) {
+      verifying = true;
+      const result = await worker.recognize(headerImage).catch(() => null);
+      if (signal.aborted) return;
+      heading = result?.data.text?.trim() || '';
+      const meta = readEquipment(heading);
+      if (meta.slot === 'general' || (meta.slot === 'weapon' && !meta.damage.hand) ||
+          (/THR.W.*DAM/i.test(heading) && !meta.damage.throw)) {
+        const retry = tooltip.heading(true);
+        const second = retry && await worker.recognize(retry).catch(() => null);
+        if (signal.aborted) return;
+        const alternate = second?.data.text?.trim() || '';
+        const other = readEquipment(alternate);
+        if (meta.slot === 'general' && other.slot !== 'general') heading = alternate;
+        else if (meta.slot === 'weapon' && other.slot === 'weapon') heading += '\n'+alternate;
+      }
+    }
     original = data.text.trim();
     detectedLines = tooltip?.lines.length || 0;
-    const item = scoreItem(text);
-    if (text && !item.contributions.length && !item.unweighted.length && !item.variable.length) {
+    const item = readItem(text);
+    if (text && !item.bonuses.length && !item.unweighted.length && !item.variable.length &&
+        !Object.keys(readEquipment(text,heading).damage).length) {
       warning = 'Aucun bonus reconnu. Recadre l’infobulle ou saisis le texte.';
     } else if (item.stats.dmg && /\bAPPS +\d+-/i.test(original)) {
       warning = 'Vérifie la plage de dégâts sur la capture. ' + warning;
@@ -328,8 +528,7 @@ async function processImageBlob(file) {
     let overview = '';
     if (complete) {
       overview = item.effectCount + ' effets reconnus';
-      if (item.extraRatings.length) overview += ', dont ' + item.scoredLines + ' dans le tableau';
-      else if (item.unweighted.length) overview += ', dont ' + item.unweighted.length + ' hors barème';
+      if (item.unweighted.length) overview += ', dont ' + item.unweighted.length + ' hors barème';
       overview += '.';
     }
     const summary = [overview,warning].filter(Boolean).join(' ');
@@ -352,15 +551,58 @@ byId('screenshot').onchange = event => {
   event.target.value = '';
   processImageBlob(file);
 };
-byId('resetBtn').onclick = resetSelection;
-byId('archetype').onchange = render;
-input.oninput = () => {
+byId('resetBtn').onclick = () => {
+  slotSelect.value = 'auto';
+  resetSelection();
+};
+function setWeaponInputs() {
+  const values = weaponInputs[weaponMode()] || {};
+  byId('weaponMin').value = values.min ?? '';
+  byId('weaponMax').value = values.max ?? '';
+  byId('weaponAps').value = values.aps ?? '';
+}
+
+profileSelect.onchange = () => {
+  setWeaponInputs();
+  render();
+};
+slotSelect.onchange = characterForm.oninput = render;
+byId('weaponFields').oninput = () => {
+  weaponInputs[weaponMode()] = {min:number('weaponMin'), max:number('weaponMax'), aps:number('weaponAps')};
+  render();
+};
+characterForm.onsubmit = event => event.preventDefault();
+byId('resetCharacter').onclick = () => {
+  characterForm.reset();
+  render();
+};
+byId('showRules').onchange = event => {
+  byId('detailsTable').classList.toggle('showRules',event.target.checked);
+};
+byId('pin').onclick = () => {
+  pinned = {text:input.value,context:itemContext(),weapons:{...weaponInputs}};
+  render();
+};
+byId('unpin').onclick = () => {
+  pinned = null;
+  render();
+};
+input.oninput = event => {
   cancelJob();
+  // Pasting a replacement tooltip starts a new item. Editing just one line
+  // must retain the header, selected range and magnifier.
+  if (!input.value.trim() || (event.inputType === 'insertFromPaste' &&
+      event.data?.trim() === input.value.trim())) {
+    heading = '';
+    weaponInputs = {};
+    setWeaponInputs();
+  }
   render();
 };
 byId('example').onclick = () => {
+  slotSelect.value = 'auto';
   resetSelection();
-  input.value = ['Stone Buckle', '+15 to Attack Rating', '+24% Enhanced Defense',
+  input.value = ['Stone Buckle', 'Belt', '+15 to Attack Rating', '+24% Enhanced Defense',
     '+2 to Strength', '+8 Maximum Stamina', 'Lightning Resist +8%',
     'Attacker Takes Damage of 1', '+1 to Light Radius'].join('\n');
   render();

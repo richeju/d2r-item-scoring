@@ -45,6 +45,7 @@ async function locate(item) {
 
 async function check(page, item) {
   const file = await locate(item);
+  await page.selectOption('#slot','auto');
   await page.selectOption('#archetype','melee');
   await page.setInputFiles('#screenshot',file);
   await page.waitForFunction(() => {
@@ -55,13 +56,24 @@ async function check(page, item) {
   if (!item.status && await page.locator('#status.error').count()) throw new Error(status);
   const errors = [];
   if (item.status && !status.includes(item.status)) errors.push('Message inattendu — ' + status);
-  const {actual, ranges} = await page.evaluate(() => {
-    const reading = scoreItem(document.getElementById('ocrInput').value);
+  const {actual, ranges, equipment, metadata} = await page.evaluate(reference => {
+    const raw = document.getElementById('ocrInput').value;
+    const reading = readItem(raw);
+    const details = r => ({
+      elements:r.resistances, caps:r.resistanceChanges, damage:r.ranges,
+      flatDamage:r.damagePlus, singleBound:r.singleEnd, percentage:r.drPercent,
+      ratings:r.ratings.map(ar => ar.label), skills:r.skillBonuses.map(skill => skill.type).sort()
+    });
+    const got = details(reading);
+    const expected = details(readItem(reference));
     return {
-      actual:Object.fromEntries(reading.contributions.map(row => [row.key,row.value])),
-      ranges:reading.variable.map(r => r.replace(/^\+/, ''))
+      metadata:Object.keys(expected).filter(key => JSON.stringify(got[key]) !== JSON.stringify(expected[key])),
+      actual:Object.fromEntries(Object.entries(reading.stats).filter(([,n]) => n > 0)),
+      ranges:reading.variable.map(r => r.replace(/^\+/, '')),
+      equipment:readEquipment(raw,heading)
     };
-  });
+  },item.text);
+  if (metadata.length) errors.push('Détail des bonus incorrect ('+metadata.join(', ')+')');
   if (item.ranges && (JSON.stringify(ranges) !== JSON.stringify(item.ranges) ||
       !await page.isVisible('#variable'))) errors.push('Plages variables incorrectes');
   for (const key of new Set([...Object.keys(item.expected),...Object.keys(actual)])) {
@@ -69,20 +81,36 @@ async function check(page, item) {
       errors.push(key + ' ' + (actual[key] ?? '—') + ' au lieu de ' + (item.expected[key] ?? '—'));
     }
   }
-  for (const profile of ['melee','caster']) {
+  // Never supply a missing slot or range. The scores must come from the
+  // same untouched image as the stats, including for single-line charms.
+  if (item.slot !== equipment.slot) {
+    errors.push('Emplacement '+equipment.slot+' au lieu de '+item.slot);
+  }
+  for (const profile of ['melee','caster','throw','bow']) {
     await page.selectOption('#archetype',profile);
+    const mode = profile === 'throw' ? 'throw' : 'hand';
+    const range = mode === 'throw' ? item.throwing : item.weapon;
+    if (range && (profile === 'melee' || profile === 'throw')) {
+      const auto = equipment.damage[mode];
+      if (!auto) {
+        errors.push('Plage '+mode+' absente');
+      } else if (auto.min !== range.min || auto.max !== range.max) {
+        errors.push('Plage '+mode+' incorrecte ('+auto.min+'–'+auto.max+')');
+      }
+    }
     const display = await page.innerText('#result');
     const expected = Object.keys(item.expected).length
-      ? item[profile].toLocaleString('fr-FR') + ' pts' : '—';
+      ? item[profile].toLocaleString('fr-FR') + ' / 100' : '—';
     if (display !== expected) errors.push(profile + ' ' + display + ' au lieu de ' + expected);
     const validTable = await page.evaluate(profile => {
-      const reading = scoreItem(document.getElementById('ocrInput').value, profile);
+      const reading = scoreItem(document.getElementById('ocrInput').value, profile, {heading});
       const table = document.getElementById('detailsTable');
       const rows = [...table.tBodies[0].rows];
       return table.hidden === !reading.contributions.length && rows.length === reading.contributions.length &&
-        reading.contributions.every(({label,value,weight,subtotal},i) =>
-          [label,value,weight,subtotal].every((v,j) => rows[i].cells[j].textContent === v.toLocaleString('fr-FR')));
-    }, profile);
+        reading.contributions.every(({label,display,weight,subtotal},i) =>
+          rows[i].cells[0].firstElementChild.textContent === label &&
+          [display,weight,subtotal].every((v,j) => rows[i].cells[j+1].textContent === v.toLocaleString('fr-FR')));
+    },profile);
     if (!validTable) errors.push('Détail du tableau incorrect pour ' + profile);
   }
   return errors;
@@ -110,6 +138,7 @@ async function main() {
   } finally {
     await browser.close();
   }
+  console.log(passed + '/' + cases.length, 'exacts sans compléter les données');
   console.log(engine.name(), passed + '/' + cases.length, 'exacts,', failed,
     'avec écarts,', cases.length-passed-failed, 'non vérifiés');
   if (passed !== cases.length) process.exitCode = 1;

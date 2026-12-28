@@ -39,16 +39,16 @@ async function check(browserType) {
     const editor = page.locator('#ocrInput');
     const text = await editor.inputValue();
     const score = () => page.innerText('#result');
-    assert.equal(await score(), '178 pts', (await page.innerText('#status')) + '\n' + text);
+    assert.equal(await score(), '7 / 100', (await page.innerText('#status')) + '\n' + text);
     const rows = await page.locator('#detailsTable tbody tr').evaluateAll(rows =>
-      Object.fromEntries(rows.map(row => [row.cells[0].textContent,
-        Array.from(row.cells).slice(1).map(cell => Number(cell.textContent))])));
+      Object.fromEntries(rows.map(row => [row.cells[0].firstElementChild.textContent,
+        Array.from(row.cells).slice(1).map(cell => cell.textContent)])));
     assert.deepEqual(rows, {
-      'Score d’attaque': [15,2,30],
-      'Défense améliorée': [24,2,48],
-      'Force': [2,6,12],
-      'Endurance maximale': [8,1,8],
-      'Résistance à la foudre': [8,10,80]
+      'Score d’attaque': ['15','13','1,3'],
+      'Défense améliorée': ['24 %','4','0,5'],
+      'Force': ['2','23','1,5'],
+      'Endurance maximale': ['8','1','0,1'],
+      'Résistance à la foudre': ['8 %','34','3,6']
     });
     const beltEffects = ['Dégâts renvoyés (+1)', 'Rayon lumineux (+1)'];
     assert.deepEqual(await page.locator('#otherEffects li').allTextContents(), beltEffects);
@@ -56,13 +56,14 @@ async function check(browserType) {
     assert.ok(await page.locator('#ocrView canvas').isVisible());
     assert.match(await page.locator('#debugLog').textContent(), /Seconde lecture/);
     await page.selectOption('#archetype', 'caster');
-    assert.equal(await score(), '124 pts');
+    assert.equal(await score(), '5 / 100');
     assert.equal(await editor.inputValue(), text);
     await page.selectOption('#archetype', 'melee');
     await editor.fill(text.replace(/\+8 maximum/i, '+6 maximum'));
-    assert.equal(await score(), '176 pts');
+    assert.equal(await score(), '7 / 100');
+    assert.equal(await page.innerText('[data-key=stamina] td:nth-child(2)'), '6');
     await editor.fill(text.replace(/\+15 /, '+16 '));
-    assert.equal(await score(), '180 pts');
+    assert.equal(await score(), '7,1 / 100');
     // Keep the original pixel grid, with the tooltip occupying only a
     // small part of a larger frame, as on a full-screen capture.
     const embedded = await page.locator('#preview').evaluate(img => {
@@ -79,7 +80,7 @@ async function check(browserType) {
       name:'frame.png', mimeType:'image/png', buffer:Buffer.from(embedded,'base64')
     });
     await waitForReading();
-    assert.equal(await score(), '178 pts');
+    assert.equal(await score(), '7 / 100');
     assert.deepEqual(await page.locator('#otherEffects li').allTextContents(), beltEffects);
     await editor.fill('+100 to Attack Rating against Demons');
     assert.match(await page.innerText('#scoreNotes'), /cible/);
@@ -94,26 +95,29 @@ async function check(browserType) {
       '+35% DAMAGE TAKEN GOES TO MANA'
     ]));
     await waitForReading();
-    assert.equal(await score(), '204 pts');
+    assert.equal(await score(), '4,9 / 100');
     assert.match(await page.innerText('#status'), /7 effets reconnus, dont 4 hors barème/);
     assert.equal(await page.locator('#detailsTable tbody tr').count(), 3);
     assert.match(await page.innerText('#detailsTable'), /Maîtrise du lancer/);
     assert.equal(await page.locator('#otherEffects li').count(), 4);
     assert.equal(await page.isVisible('#review'), false);
     await page.selectOption('#archetype','caster');
-    assert.equal(await score(), '110 pts');
+    assert.equal(await score(), '2,5 / 100');
+    await page.selectOption('#archetype','throw');
+    assert.equal(await score(),'30,9 / 100');
+    await page.selectOption('#archetype','caster');
     const helm = await editor.inputValue();
     // A second pass may recover a missing effect, but it must not change
     // the numbers or silently replace a different effect.
     const comparisons = await page.evaluate(() => {
-      const first = scoreItem('+5 to Dexterity\nKnoxback\nMagic Damage Reduced by 2');
+      const first = readItem('+5 to Dexterity\nKnoxback\nMagic Damage Reduced by 2');
       const full = '+5 to Dexterity\nKnockback\nMagic Damage Reduced by 2';
-      const second = scoreItem(full);
+      const second = readItem(full);
       return [
         preferAlternate(first, second, 3),
         compareReadings(second, first, 3),
-        preferAlternate(first, scoreItem(full.replace('+5', '+6')), 3),
-        preferAlternate(first, scoreItem(full.replace('by 2', 'by 3')), 3),
+        preferAlternate(first, readItem(full.replace('+5', '+6')), 3),
+        preferAlternate(first, readItem(full.replace('by 2', 'by 3')), 3),
         preferAlternate(first, second, 2)
       ];
     });
@@ -128,7 +132,7 @@ async function check(browserType) {
     await page.keyboard.insertText('Knockback');
     assert.equal(await page.isVisible('#review'), false);
     assert.equal(await page.locator('#otherEffects li').count(),4);
-    assert.equal(await score(), '110 pts');
+    assert.equal(await score(), '2,5 / 100');
     await page.setViewportSize({width:340,height:780});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),340);
     await page.click('#resetBtn');
@@ -148,20 +152,28 @@ async function check(browserType) {
     await page.setInputFiles('#screenshot', process.env.D2R_BONE_REND || await bonusImage(page,axe));
     await waitForReading();
     const reading = await editor.inputValue();
-    assert.equal(await score(), '712 pts', reading);
-    assert.equal(await page.locator('#detailsTable tbody tr').count(),7);
+    const full = Boolean(process.env.D2R_BONE_REND);
+    assert.equal(await score(), full ? '16,3 / 100' : '19,3 / 100', reading);
+    assert.equal(await page.locator('#detailsTable tbody tr').count(),full ? 8 : 7);
+    if (full) {
+      assert.equal(await page.getAttribute('#weaponMin','placeholder'),'14');
+      assert.equal(await page.getAttribute('#weaponMax','placeholder'),'48');
+      assert.equal(await page.innerText('[data-key=weapon] td:nth-child(2)'),'31');
+    }
     assert.equal(await page.locator('#otherEffects li').count(),5);
     assert.match(await page.innerText('#status'),/13 effets reconnus/);
-    assert.match(await page.innerText('#scoreNotes'),/\+50 contre les morts-vivants.*\+32/);
+    assert.match(await page.innerText('#scoreNotes'),/\+32.*\+50 contre les morts-vivants/);
     assert.equal(await page.isVisible('#review'),false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),340);
     if (process.env.D2R_BONE_REND) assert.deepEqual(reading.toUpperCase().split('\n'), axe);
     await page.selectOption('#archetype','caster');
-    assert.equal(await score(),'62 pts');
+    assert.equal(await score(),'3,3 / 100');
     assert.equal(await editor.inputValue(),reading);
     await editor.fill(reading.replace('+61%', '+81%'));
     await page.selectOption('#archetype','melee');
-    assert.equal(await score(),'872 pts');
+    // The full tooltip already includes ED in its displayed physical damage.
+    assert.equal(await score(),full ? '16,3 / 100' : '21 / 100');
+    assert.equal(await page.innerText('[data-key=ed] td:nth-child(2)'),'81 %');
     await page.click('#resetBtn');
     assert.equal(await score(),'—');
     assert.equal(await page.innerText('#status'),'');
