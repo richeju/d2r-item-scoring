@@ -266,3 +266,107 @@ test('recognized weapon families cannot earn attack points for the wrong profile
   assert.equal(score('One-Hand Damage: 92 - 130 to 180 - 210'),0);
   assert.equal(scoreItem('25% BETTER CHANCE OF GETTING [Magic [TEMS').stats.mf,25);
 });
+
+test('French skill abbreviations, individual spells and class-specific attack trees', () => {
+  const druid = '+2 aux niv. de comp. du druide';
+  assert.equal(score(druid,'caster',{character:'druid'}),32);
+  assert.equal(score(druid,'caster',{character:'amazon'}),0);
+  const spells = readItem('+2 à Armure de gel (Sorcière uniquement)\n+3 à Épieu de glace (Sorcière uniquement)');
+  assert.deepEqual(spells.skillBonuses.map(s => s.value),[2,3]);
+  assert.equal(readItem('+2 en comp. de poison et d’os (Nécromancien uniquement)').stats.skills,2);
+  const bow = '+2 à l’arc et à l’arbalète (Amazone uniquement)';
+  const javelin = '+2 au javelot et à la lance (Amazone uniquement)';
+  assert.equal(readItem(bow).skillBonuses[0].type,'bow');
+  assert.equal(readItem(javelin).skillBonuses[0].type,'javelin');
+  assert.equal(readEquipment(bow+'\n'+javelin).slot,'general');
+  assert.equal(score(bow,'melee'),0);
+  assert.equal(score(javelin,'bow'),0);
+  assert.equal(score(javelin,'throw'),25);
+  assert.equal(readItem('5% de chances de lancer Blizzard - niv. 16 quand touché').stats.skills,0);
+  for (const text of ['+5 à la force (Barbare uniquement)','+5 to Strength (Barbarian Only)']) {
+    assert.equal(readItem(text).stats.str,5);
+    assert.equal(readItem(text).stats.skills,0);
+  }
+});
+
+test('French enemy resistance, maximum resistance and the wearer’s own modifiers stay distinct', () => {
+  for (const sign of ['-','+','']) {
+    const raw = sign+'19% à la résistance à la foudre de l’ennemi\nRésistance au feu +21%';
+    const item = scoreItem(raw);
+    assert.equal(item.stats.res,21);
+    assert.equal(item.resistanceChanges.lightning.penalty,0);
+    assert.equal(item.score,score('Fire Resist +21%'));
+  }
+  const cap = scoreItem('+15% au max. de résistance au froid','melee',{resistances:{cold:92}});
+  assert.equal(cap.stats.res,0);
+  assert.equal(cap.resistanceChanges.cold.increase,15);
+  assert.equal(cap.elementsUsed[0].useful,15);
+  assert.equal(readItem('-12% à la résistance au froid').resistanceChanges.cold.penalty,12);
+});
+
+test('read flat elemental damage, enhanced damage, deadly strike and percentage attack rating', () => {
+  const raw = '+120 Fire Damage\n+232% de dégâts supplémentaires\n35% de chances de coup mortel\n5% de bonus au score d’attaque';
+  const item = scoreItem(raw);
+  assert.equal(item.stats.fire_dmg,120);
+  assert.equal(item.stats.ed,232);
+  assert.equal(item.stats.ds,35);
+  assert.equal(item.stats.ar,5);
+  assert.equal(item.ratings[0].percent,true);
+  assert.equal(readItem('+12 pts de dégâts de foudre').stats.lightning_dmg,12);
+  assert.deepEqual(readItem('Ajoute 1 à 50 points de dégâts de foudre').ranges.lightning_dmg,[1,50]);
+  for (const text of ['+15% to Fire Skill Damage','+10% aux dégâts de feu','+40% de dégâts supplémentaires contre les démons',
+    'Level 5 Fire Damage','-12 Cold Damage','+10% to Enemy Fire Resistance']) {
+    assert.deepEqual(readItem(text).bonuses,[],text);
+  }
+});
+
+test('typed and split weapon ranges keep hand and throw damage separate', () => {
+  const both = 'Throw Damage: 106 to 293\nOne-Hand Damage: 106 to 206';
+  const weapon = readEquipment(both,'Ceremonial Javelin');
+  assert.deepEqual(weapon.damage,{hand:{min:106,max:206},throw:{min:106,max:293}});
+  assert.equal(weapon.weaponType,'throw');
+  const raw = '+2 to Minimum Damage\n+2 to Maximum Damage\n+46 to Maximum Damage (Based on Character Level)';
+  const item = scoreItem(raw,'melee',{heading:'Cryptic Sword\nOne-Hand Damage: 29 to 503'});
+  assert.equal(item.effectCount,3);
+  assert.deepEqual(item.damageBounds.map(d => d.value),[2,2,46]);
+  assert.equal(row(item,'dmg').subtotal,0);
+  assert.equal(item.score,score('Cryptic Sword\nOne-Hand Damage: 29 to 503'));
+  assert.equal(row(scoreItem(raw),'dmg').amount,25);
+});
+
+test('identify the base and ignore unrelated words in an item name or skill', () => {
+  for (const [slot,examples] of Object.entries({
+    belt:['Mithril Coil','Belt Size: +12 Slots'], armor:['Wire Fleece','Dusk Shroud','Linceul crépusculaire'],
+    helm:['Grand Crown','Tiare','Bandeau','Chapeau de guerre','Corona'],
+    shield:['Targe d’Akaran','Grimoire blasphématoire','Chances de bloquer : 37%'],
+    gloves:['Imp Claw\nVampirebone Gloves']
+  })) for (const text of examples) assert.equal(readEquipment(text).slot,slot,text);
+  for (const base of ['Feral Claws','Claw Class - Slow Attack Speed','Quarterstaff','Thresher','Sceptre de puissance','Dague à rouelles']) {
+    assert.equal(readEquipment(base).weaponType,'melee',base);
+    assert.equal(scoreItem('+20% Increased Attack Speed','bow',{heading:base}).score,0);
+  }
+  assert.equal(readEquipment('Winged Knife').weaponType,'throw');
+  assert.equal(readEquipment('+3 à Armure de glace (Sorcière uniquement)').slot,'general');
+  assert.equal(readEquipment('Ring\n+20% Increased Chance of Blocking').slot,'ring');
+  assert.equal(readEquipment('Anneau\n+20% de chances de bloquer').slot,'ring');
+  assert.equal(readEquipment('Anneau\nChance de bloquer +5%').slot,'ring');
+});
+
+test('catalogue rolls in parentheses, with tildes and in a header are never fixed damage', () => {
+  const item = scoreItem('+(180 - 220)% Enhanced Defense\n+10~19% to Fire Skill Damage\n20-30 to Energy\nAdds 1-50 Lightning Damage');
+  assert.deepEqual(item.variable,['+180-220%','+10-19%','20-30']);
+  assert.equal(item.stats.defense,0);
+  assert.deepEqual(item.ranges.lightning_dmg,[1,50]);
+  const weapon = scoreItem('+12 to Dexterity','bow',{heading:'Bow\nTwo-Hand Damage: 35 to 241-547\n+99 to Life'});
+  assert.deepEqual(weapon.variable,['241-547']);
+  assert.equal(weapon.weapon,null);
+  assert.equal(weapon.stats.hp,0);
+  assert.deepEqual(scoreItem('One-Hand Damage: 35 - 105').variable,[]);
+  const variable = 'One-Hand Damage: 92 - 130 to 81 - 206\nThrow Damage: 92 - 202 to 81 - 293';
+  const itemWithRanges = scoreItem('Adds 25-50 Damage','throw',{heading:variable});
+  assert.deepEqual(itemWithRanges.variable,['92-130','81-206','92-202','81-293']);
+  assert.deepEqual(itemWithRanges.ranges.dmg,[25,50]);
+  assert.equal(itemWithRanges.weapon,null);
+  assert.deepEqual(readItem('', 'Dégâts de lancer : 11-14 à 42-50').variable,['11-14','42-50']);
+  assert.deepEqual(readItem('', 'One-Hand Damage: 92 - 130to 81 - 2').variable,['92-130']);
+});

@@ -88,17 +88,21 @@ const itemRating = (() => {
     warlock:[9,18,30,48,75,125]
   };
   const classPattern = {
-    amazon:/\bAMA+Z[OE]+N/, assassin:/\bASSASSIN/, barbarian:/\bBARBAR/,
-    druid:/\bDRUID/, necromancer:/\bNECR[OB]MAN/, paladin:/\bPALADIN/,
-    sorceress:/\bSORC(?:ERESS|IERE)/, warlock:/\b(?:WARLOCK|DEMONISTE)/
+    amazon:/\bAMA+Z[OE]+N/, assassin:/\bASSAS[SI]IN/, barbarian:/\bBARBAR/,
+    druid:/\bDRUID/, necromancer:/\bNECR[OB]E?MAN/, paladin:/\bPALADIN/,
+    sorceress:/\bSORC(?:ERE?SS|IERE)/, warlock:/\b(?:WARLOCK|DEMONISTE)/
   };
+
+  function skillClass(skill) {
+    return Object.keys(classPattern).find(key => classPattern[key].test(skill.text));
+  }
 
   function skillFits(skill, profile, character) {
     if (skill.type === 'all') return true;
     if (skill.type === 'throw' && profile !== 'throw') return false;
     if (skill.type === 'bow' && profile !== 'bow') return false;
     if (skill.type === 'javelin' && (profile === 'caster' || profile === 'bow')) return false;
-    const restricted = Object.keys(classPattern).find(key => classPattern[key].test(skill.text));
+    const restricted = skillClass(skill);
     return !character || !restricted || restricted === (character === 'lightning' ? 'sorceress' : character);
   }
 
@@ -222,6 +226,10 @@ const itemRating = (() => {
         if (selected.target) notes.push('Le score d’attaque dépend de la cible. Bonus exclus du calcul ('+
           reading.ratings.map(r => r.label).join(', ')+').');
         else if (excluded.length) notes.push('Le score d’attaque général ('+selected.label+') est retenu. Autres bonus exclus ('+excluded.join(', ')+').');
+      } else if (key === 'dmg' && reading.damageBounds?.length > 1 && !reading.ranges.dmg && !reading.damagePlus) {
+        const display = reading.damageBounds.map(b => '+'+fmt(b.value)+' '+b.end+'.').join(', ');
+        const amount = reading.damageBounds.reduce((sum,b) => sum+b.value,0)/2;
+        add({...bonus,display},key,amount,weapon ? 'Déjà inclus dans les dégâts' : 'Moyenne +'+fmt(amount),!!weapon);
       } else if (weapon && (key === 'ed' || key === 'dmg' || (key === 'ias' && weapon.aps))) {
         const display = reading.ranges[key]?.map(fmt).join('–');
         add({...bonus,display},key,value,key === 'ias' ? 'Déjà incluse dans la cadence' : 'Déjà inclus dans les dégâts',true);
@@ -250,7 +258,7 @@ const itemRating = (() => {
     const summary = incompatible ? {label:'Hors profil',className:'evaluation-poor'} : summarize(score);
     return {score, total, slot, equipment, weapon, incompatible, contributions, elementsUsed, notes, summary};
   }
-  return {evaluate, profiles, slots, elements, casting, summarize};
+  return {evaluate, profiles, slots, elements, casting, summarize, skillClass};
 })();
 
 if (typeof module !== 'undefined') module.exports = itemRating;

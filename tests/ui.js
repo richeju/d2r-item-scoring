@@ -147,6 +147,28 @@ async function check(engine) {
       ];
     });
     assert.deepEqual(recovery,[true,false,false,false,false,false,false]);
+    // Two crops have to confirm the same values and class. A matching
+    // total alone can hide a different range, skill or poison duration.
+    const isolated = await page.evaluate(async () => {
+      const current = readItem('609% Deadly Strike\n+2 to Paladin Skill Levels\nAdds 6-9 Poison Damage Over 3 Seconds');
+      const full = '50% Deadly Strike\n+2 to Paladin Skill Levels\nAdds 6-9 Poison Damage Over 3 Seconds';
+      const attempt = async (second, aborted = false) => {
+        const signal = new AbortController();
+        const tooltip = {lines:[{},{},{}], rows:mode => mode};
+        const worker = {recognize:async mode => {
+          if (aborted) signal.abort();
+          const text = mode === 'colour' ? full : mode === 'light' ? second : '';
+          return {data:{text,lines:text.split('\n').map(text => ({text}))}};
+        }};
+        return (await checkRows(worker,tooltip,current,signal.signal))?.text === cleanOcrText(full);
+      };
+      return [
+        await attempt(full), await attempt(full,true), await attempt(full.replace('Paladin','Druid')),
+        await attempt(full.replace('6-9','6-8')), await attempt(full.replace('3 Seconds','4 Seconds')),
+        await attempt(full.replace('50%','60%'))
+      ];
+    });
+    assert.deepEqual(isolated,[true,false,false,false,false,false]);
     assert.deepEqual(errors,[]);
     console.log(engine.name(),'OK');
   } finally {

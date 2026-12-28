@@ -421,8 +421,9 @@ test('aura skill levels, resistances and recovery stay in their respective categ
   assert.equal(scoreItem('Fine Resist +12%').stats.res,12);
 });
 
-test('offline references preserve all the transcribed stats and the four published test scores', () => {
-  const references = [...require('./series.json'),...require('./special.json')];
+test('offline references preserve the transcribed stats and four scores, including automatic equipment', () => {
+  const extra = require('./extra.json');
+  const references = [...require('./series.json'),...require('./special.json'),...extra];
   const files = new Set(), hashes = new Set();
   for (const item of references) {
     const {file,sha256,source,url,expected,slot,text,weapon,throwing} = item;
@@ -438,14 +439,22 @@ test('offline references preserve all the transcribed stats and the four publish
     }
     assert.ok(Object.hasOwn(slots,slot),file);
     for (const profile of Object.keys(profiles)) {
-      const reading = scoreItem(text,profile,{slot,weapon:profile === 'throw' ? throwing : weapon});
+      const context = item.header ? {heading:item.header} : {slot,weapon:profile === 'throw' ? throwing : weapon};
+      const reading = scoreItem(text,profile,context);
+      if (item.header) {
+        assert.equal(reading.equipment.slot,slot,file);
+        assert.equal(reading.equipment.weaponType,item.weaponType ?? null,file);
+        assert.deepEqual(reading.equipment.damage.hand,weapon,file);
+        assert.deepEqual(reading.equipment.damage.throw,throwing,file);
+      }
       const actual = Object.fromEntries(Object.entries(reading.stats).filter(([,n]) => n > 0));
       assert.deepEqual(actual,expected,file);
       assert.ok(reading.score >= 0 && reading.score <= 100, file);
       assert.equal(reading.score,item[profile],file+' '+profile);
     }
   }
-  assert.equal(files.size,109);
+  assert.equal(files.size,109+extra.length);
+  assert.equal(extra.length,40);
 });
 
 test('a full-size plus can repair an OCR minus only on the corresponding line', () => {
@@ -528,6 +537,55 @@ test('several separate cards in a contact sheet cannot produce a single score', 
   assert.ok(!hasItemGrid([group(250),group(700),group(850,7)]));
   assert.ok(!hasItemGrid([group(250),group(670)]));
   assert.ok(!hasItemGrid([]));
+});
+
+test('rows on the same baseline can belong to distinct cards with independent margins', () => {
+  const {hasSeparateColumns} = require('../tooltip');
+  const width = 900, height = 300;
+  const data = new Uint8ClampedArray(width*height*4);
+  const group = (center, sizes) => sizes.forEach((size,i) => {
+    for (let y=80+i*24; y<93+i*24; y++) {
+      for (let x=center-size/2; x<center+size/2; x++) data[(y*width+x)*4+2] = 192;
+    }
+  });
+  group(450,[790,810,760,800]);
+  assert.equal(hasSeparateColumns({width,height,data}),false);
+  data.fill(0);
+  group(150,[160,220,150,180]);
+  assert.equal(hasSeparateColumns({width,height,data}),false);
+  group(750,[200,126,180,160]);
+  assert.equal(hasSeparateColumns({width,height,data}),true);
+});
+
+test('check narrow stems and round zeroes against the image, never against a target score', () => {
+  const {findTextBlocks,readTooltip} = require('../tooltip');
+  const width = 300, height = 145;
+  const data = new Uint8ClampedArray(width*height*4);
+  const ink = (x,y,w,h) => {
+    for (let i=y; i<y+h; i++) {
+      for (let j=x; j<x+w; j++) data[(i*width+j)*4+2] = 220;
+    }
+  };
+  for (const [i,number] of ['11','100','1100','10'].entries()) {
+    const y = 8+i*34;
+    ink(20,y+8,10,2);
+    ink(24,y+4,2,10);
+    let x = 38;
+    for (const digit of number) {
+      const w = digit === '1' ? 4 : 18;
+      ink(x,y,w,18);
+      x += w+7;
+    }
+    for (let j=x+12; j<233; j+=12) ink(j,y+5,9,13);
+  }
+  const {lines} = findTextBlocks({width,height,data});
+  assert.equal(lines.length,4);
+  const tooltip = {adaptive:true,lines};
+  const text = '+] to Dexterity\n+1000 Maximum Stamina\n+1100 to Attack Rating\n+19 to Life';
+  const result = readTooltip({text,lines:[{},{},{},{}]},tooltip);
+  assert.equal(result,'+11 to Dexterity\n+100 Maximum Stamina\n+1100 to Attack Rating\n+19 to Life');
+  assert.ok(tooltip.checkedStrokes);
+  assert.equal(readTooltip({text,lines:[{},{}]},tooltip),text);
 });
 
 test('Howltusk accounts for seven effects even with repeated letters from OCR', () => {

@@ -325,6 +325,45 @@ function sameBonusesDisagree(first, second) {
     second.resistances.length >= first.resistances.length;
 }
 
+// These numbers are reasons to verify an image, never caps on user input.
+function uncertainDigits(item) {
+  const {stats} = item;
+  return stats.skills > 10 || stats.leech > 100 || stats.fcr > 100 || stats.ds > 100 ||
+    stats.defense > 999 || item.resistances.some(r => r.value > 100);
+}
+
+// Two independent crops must agree on the complete structured reading.
+// Never copy a digit or a single line from a different transcription.
+async function checkRows(worker, tooltip, selected, signal) {
+  const count = tooltip.lines.length;
+  const signature = r => JSON.stringify([r.stats,r.ranges,r.ratings,r.resistances,
+    r.resistanceChanges,r.skillBonuses.map(s => [s.type,s.value,s.label,rating.skillClass(s)]),r.damageBounds,
+    r.poisonSeconds,r.drPercent,r.damagePlus,r.unweighted]);
+  const previous = signature(selected);
+  const candidates = new Map();
+  for (const mode of ['colour','light','crisp']) {
+    const canvas = tooltip.rows(mode);
+    if (!canvas) break;
+    const result = await worker.recognize(canvas).catch(() => null);
+    if (signal.aborted) return null;
+    if (result?.data.lines?.length !== count) continue;
+    const checks = {};
+    const text = cleanOcrText(readIsolatedText(result.data,canvas,checks));
+    const reading = readItem(text);
+    if (reading.variable.length || uncertainDigits(reading) ||
+        reading.effectCount < selected.effectCount || reading.effectCount > count) continue;
+    const key = signature(reading);
+    if (key === previous) return null;
+    if (!sameBonusesDisagree(selected,reading) &&
+        !(preferAlternate(selected,reading,count) && preservesValues(selected,reading))) continue;
+    const raw = result.data.text.trim();
+    const other = candidates.get(key);
+    if (other) return {text,canvas,checks,raw:other+'\nVérification des lignes isolées\n'+raw};
+    candidates.set(key,raw);
+  }
+  return null;
+}
+
 // Short, compressed tooltips can lose their plus signs against the inventory
 // grid. Accept a different value only if two isolated crops agree on the
 // whole text, including ranges, durations and effects outside the score.
@@ -475,8 +514,16 @@ async function processImageBlob(file) {
         const count = tooltip.lines.length;
         const first = readItem(text), second = readItem(alternate);
         warning = compareReadings(first, second, count);
-        let useAlternate = preferAlternate(first, second, count) &&
-          (tooltip.adaptive || preservesValues(first, second));
+        // A touching "TO" can become "70" after the skill level. Only
+        // trust a different level if it was actually read with the word.
+        const joinedWord = first.skillBonuses.length === 1 && second.skillBonuses.length === 1 &&
+          first.skillBonuses[0].type === second.skillBonuses[0].type &&
+          String(first.stats.skills) === String(second.stats.skills)+'70' &&
+          !/\bTO\b/.test(first.skillBonuses[0].text) && /\bTO\b/.test(second.skillBonuses[0].text) &&
+          second.scoredLines >= first.scoredLines && first.bonuses.every(({key,value}) =>
+            key === 'skills' || second.stats[key] === value);
+        let useAlternate = joinedWord || (preferAlternate(first, second, count) &&
+          (tooltip.adaptive || preservesValues(first, second)));
         // Prefer the second reading only if a third scale independently
         // confirms the values that differ.
         if (!useAlternate && tooltip.tieBreak && sameBonusesDisagree(first, second)) {
@@ -504,8 +551,14 @@ async function processImageBlob(file) {
         }
         // Preserve a complete tie-break reading, including corrected zeros.
         // If it still misses lines, verify the isolated crops against it.
-        if (tooltip.isolated) {
-          const recovered = await recoverSmallText(worker,tooltip,readItem(text),signal);
+        const selected = readItem(text);
+        const review = tooltip.rows && !selected.variable.length && selected.scoredLines &&
+          (uncertainDigits(selected) || (tooltip.adaptive && selected.effectCount < count) ||
+           (first.stats.ds && first.stats.ds !== second.stats.ds));
+        if (tooltip.isolated || review) {
+          let recovered = await recoverSmallText(worker,tooltip,selected,signal);
+          if (signal.aborted) return;
+          if (!recovered && review) recovered = await checkRows(worker,tooltip,selected,signal);
           if (signal.aborted) return;
           if (recovered) {
             text = recovered.text;
@@ -530,7 +583,8 @@ async function processImageBlob(file) {
       if (signal.aborted) return;
       heading = result?.data.text?.trim() || '';
       const meta = readEquipment(heading);
-      if (meta.slot === 'general' || (meta.slot === 'weapon' && !meta.damage.hand) ||
+      if (meta.slot === 'general' || (meta.slot === 'weapon' && (!meta.damage.hand || !meta.weaponType ||
+          (meta.weaponType === 'throw' && !meta.damage.throw))) ||
           (/THR.W.*DAM/i.test(heading) && !meta.damage.throw)) {
         const retry = tooltip.heading(true);
         const second = retry && await worker.recognize(retry).catch(() => null);
@@ -540,11 +594,40 @@ async function processImageBlob(file) {
         const other = readEquipment(alternate);
         if (meta.slot === 'general' && other.slot !== 'general') heading = alternate;
         else if (meta.slot === 'weapon' && other.slot === 'weapon') heading += '\n'+alternate;
+        const current = readEquipment(text,heading);
+        const thrown = current.weaponType === 'throw';
+        const incomplete = current.slot === 'weapon' && (!current.damage.hand || !current.weaponType ||
+          (thrown && !current.damage.throw));
+        if (incomplete || current.slot === 'general') {
+          // On left-aligned catalogue cards two variable endpoints can
+          // extend beyond the normal crop. Read the entire line once.
+          const catalogue = /\d+ *- *\d+ *(?:T[OE]|[AÀ]) *\d+/i.test(heading);
+          const mode = catalogue ? 'catalogue' : !thrown ? 'wide' : !current.damage.throw ? 'thin' : 'hand';
+          const extra = tooltip.heading(mode);
+          const next = extra && await worker.recognize(extra).catch(() => null);
+          if (signal.aborted) return;
+          const raw = next?.data.text?.trim() || '';
+          const candidate = readEquipment(raw);
+          if (catalogue && candidate.slot === 'weapon' && readItem('',raw).variable.length >= 2) {
+            heading = raw;
+          } else if (current.slot === 'general' && candidate.slot !== 'general') heading = raw;
+          else if (incomplete && candidate.slot === 'weapon') {
+            // Two conflicting reads may each have lost a different digit.
+            // Keep the third one intact only if each endpoint is confirmed.
+            const confirmed = ['hand','throw'].every(key => {
+              const range = candidate.damage[key];
+              const earlier = [meta.damage[key],other.damage[key]].filter(Boolean);
+              return range && (!earlier.length || ['min','max'].every(end =>
+                earlier.some(previous => range[end] === previous[end])));
+            });
+            heading = confirmed && thrown ? raw : heading+'\n'+raw;
+          }
+        }
       }
     }
     original = data.text.trim();
     detectedLines = tooltip?.lines.length || 0;
-    const item = readItem(text);
+    const item = readItem(text,heading);
     if (text && !item.bonuses.length && !item.unweighted.length && !item.variable.length &&
         !Object.keys(readEquipment(text,heading).damage).length) {
       warning = 'Aucun bonus reconnu. Recadre l’infobulle ou saisis le texte.';
@@ -554,6 +637,20 @@ async function processImageBlob(file) {
     if (tooltip?.checkedZero) {
       warning = 'Un zéro a été lu deux fois au même endroit. ' +
         (warning || 'Vérifie les chiffres sur la capture.');
+    }
+    if (tooltip?.checkedStrokes) {
+      warning = 'Le nombre de chiffres a été contrôlé sur l’image. ' +
+        (warning || 'Vérifie les 1 et les 0 sur la capture.');
+    }
+    const equipment = readEquipment(text,heading);
+    if (!item.variable.length && equipment.slot === 'weapon' && (!equipment.damage.hand ||
+        (equipment.weaponType === 'throw' && !equipment.damage.throw))) {
+      warning = 'Plage de dégâts incomplète. Vérifie les valeurs de l’arme. ' + warning;
+    }
+    if (uncertainDigits(item)) {
+      warning = 'Un chiffre semble mal lu. Vérifie les valeurs avant de comparer. ' + warning;
+    } else if (tooltip?.adaptive && tooltip.lines.some(row => row.h <= 5) && item.effectCount) {
+      warning = 'Texte très petit. Vérifie les chiffres ou utilise une capture plus grande. ' + warning;
     }
     const similarDigits = [];
     if (tooltip?.checkedThree) similarDigits.push('3 et 8');
