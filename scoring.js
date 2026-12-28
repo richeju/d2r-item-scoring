@@ -9,7 +9,7 @@ function cleanOcrText(text) {
     // Slashed zero and the cross inside O cause different errors in
     // numbers and words. Only treat a lookalike as a digit in a number.
     .replace(/^[\t ]*[#*“”«»©@"]+ *(?=\d)/gm, '+')
-    .replace(/\bT(?:®|&|E|0|6|@|©|EO)(?= +[A-Z])/gi, 'TO')
+    .replace(/\bT(?:[®&@©Æ]{1,3}|E|0|6|EO)(?= +[A-Z])/gi, 'TO')
     .replace(/(?:[®©@Ø]F+|\bOF{2})\b/gi, 'OF')
     .replace(/([a-zÀ-ÿ])[®©@Ø]+(?=[a-zÀ-ÿ])/gi, '$1O')
     .replace(/([+*#]|(?:ADDS |BY ))([I|\]\[]+)(?=[0-9OQ@% -]|$)/gim,
@@ -26,7 +26,8 @@ function cleanOcrText(text) {
     .replace(/\b(RESIST(?:ANCE)? *\+)B(?= *%)/gi, (_, prefix) => prefix + '8')
     .replace(/\bC[EOÆ@®]{1,3}U?[LRU][DP](?= +RESIST)/gi, 'COLD')
     .replace(/\bP[EÉOÆ@®]{1,3}[I1T]{1,2}S[EOÆ@®]{1,2}N{1,2}\b/gi, 'POISON')
-    .replace(/\bFINE(?= +RESIST\b)/gi, 'FIRE')
+    .replace(/\bFINE(?= +(?:RESIST|SKILLS)\b)/gi, 'FIRE')
+    .replace(/(POISON DAMAGE )[@®©]{1,2}VER(?= +\d+ +SECONDS?\b)/gi, '$1OVER')
     .replace(/\bFRR?[EO@®©]{1,2}[I1]{1,2}[DN](?= *: *[+*#]?\d)/gi, 'FROID')
     .replace(/\bF[EO]U+[DB]R+E+(?= *: *[+*#]?\d)/gi, 'FOUDRE')
     .replace(/\bF£U(?= *: *[+*#]?\d)/gi, 'FEU')
@@ -197,7 +198,9 @@ function readSkills(text) {
   const type = /ALL SKILLS|TOUTES LES COMPETENCES/.test(general[0]) ? 'all' :
     /BOW AND CR[OE]SSB[OE]W|ARCS? ET ARBALETES?/.test(text) ? 'bow' :
     /[JI|L]AVELIN AND SPEAR|JAVELOTS? ET LANCES?/.test(text) ? 'javelin' : 'specific';
-  return {value:Number(general[1]), label:labels.skills, type, text};
+  const fire = type === 'specific' && /\b(?:FIRE SKILLS|COMPETENCES DE FEU)\b/.test(text);
+  const label = fire ? 'Compétences de feu' : labels.skills;
+  return {value:Number(general[1]), label, type, text};
 }
 
 // Other attack ratings can have a different target or unit. Preserve the
@@ -318,7 +321,9 @@ function parseStats(normalized) {
   if (!stats.poison_dmg) {
     stats.poison_dmg = read(/(?:^|[\n +])(\d+) (?:POISON DAMAGE|DEGATS DE POISON)\b/);
   }
-  return {stats, resistances, resistanceChanges, variable, ratings, skillBonuses, ranges, singleEnd, damagePlus,
+  const poisonSeconds = stats.poison_dmg ?
+    read(/(?:POISON DAMAGE OVER|DEGATS DE POISON (?:EN|SUR|PENDANT)) (\d+) *S(?:EC(?:ONDE?S?)?)?\b/) : 0;
+  return {stats, resistances, resistanceChanges, variable, ratings, skillBonuses, ranges, poisonSeconds, singleEnd, damagePlus,
     drPercent:Boolean(reduction?.[2])};
 }
 

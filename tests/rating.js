@@ -153,6 +153,44 @@ test('a failed header read keeps equipment present in the main transcription', (
   assert.equal(scoreItem('+2 to Bow and Crossbow Skills (Amazon Only)','bow',partial).slot,'general');
 });
 
+test('Hellplague keeps all six effects, including the duration and unweighted mana leech', () => {
+  const text = [
+    '+2 TÆ®& FINE SKILLS', '+75% Enhanced Damage', 'Adds 25-75 Fire Damage',
+    'Adds 28-56 Poison Damage @ver 6 Seconds', '5% Mana Stolen Per Hit', '5% Life Stolen Per Hit'
+  ].join('\n');
+  const context = {heading:'Long Sword\nOne-Hand Damage: 7 to 35'};
+  const item = scoreItem(text,'melee',context);
+  assert.equal(item.effectCount,6);
+  assert.equal(item.score,31.7);
+  assert.equal(item.weapon.average,21);
+  assert.equal(row(item,'skills').label,'Compétences de feu');
+  assert.equal(row(item,'ed').value,75);
+  assert.equal(row(item,'ed').subtotal,0);
+  assert.equal(row(item,'leech').value,5);
+  assert.equal(item.stats.mana,0);
+  assert.deepEqual(item.unweighted,['Vol de mana (5%)']);
+  assert.deepEqual(item.ranges,{fire_dmg:[25,75],poison_dmg:[28,56]});
+  assert.equal(row(item,'poison_dmg').reason,'Moyenne de 42 sur 6 s');
+  assert.equal(score(text,'caster',context),25.3);
+  for (const profile of ['throw','bow']) assert.ok(scoreItem(text,profile,context).incompatible);
+});
+
+test('fire skills and poison durations follow the actual text in English and French', () => {
+  const text = 'Hellplague\n+76% Enhanced Damage\nAdds 26-76 Fire Damage\n6% Life Stolen Per Hit';
+  const item = scoreItem(text);
+  assert.equal(item.stats.ed,76);
+  assert.deepEqual(item.ranges.fire_dmg,[26,76]);
+  assert.equal(item.stats.leech,6);
+  assert.equal(item.stats.skills,0);
+  assert.equal(item.poisonSeconds,0);
+  const fr = scoreItem('+3 aux compétences de feu\nAjoute 18 à 46 dégâts de poison en 8 secondes');
+  assert.equal(row(fr,'skills').label,'Compétences de feu');
+  assert.equal(row(fr,'poison_dmg').reason,'Moyenne de 32 sur 8 s');
+  assert.equal(row(scoreItem('+90 pts de dégâts de poison en 5 s'),'poison_dmg').reason,'Sur 5 s');
+  assert.equal(scoreItem('Adds 14-29 Poison Damage\nRegenerate Mana over 3 Seconds').poisonSeconds,0);
+  assert.equal(score('Adds 28-56 Poison Damage Over 6 Seconds'),score('Adds 28-56 Poison Damage'));
+});
+
 test('weapon damage uses the displayed range once, and only a known cadence yields a rate', () => {
   const raw = 'Great Axe\nTwo-Hand Damage: 14 to 48\nAxe Class - Very Fast Attack Speed';
   const affixes = '\n+61% Enhanced Damage\nAdds 2-8 Damage';

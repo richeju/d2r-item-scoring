@@ -59,7 +59,7 @@ Le calcul utilise les dégâts affichés de l’arme une seule fois. Il exclut a
 
 Sans plage physique, seuls les bonus sont évalués. Une plage de dégâts ajoutés utilise sa moyenne. Un bonus sur le minimum ou le maximum seul contribue pour moitié. Les éléments sont évalués séparément. La cadence ne multiplie pas le poison. L’indication par seconde couvre la composante physique de l’arme avant les compétences, les chances de toucher et les défenses adverses.
 
-## Trois exemples
+## Quatre exemples
 
 Notes sans classe, résistances initiales à zéro, aucun palier ni cadence renseignés.
 
@@ -68,10 +68,12 @@ Notes sans classe, résistances initiales à zéro, aucun palier ni cadence rens
 | [Stone Buckle](tests/fixtures/stone-buckle.png) | Ceinture | 7 | 5 | 7 | 7 |
 | Howltusk | Casque | 4,9 | 2,5 | 30,9 | 5,9 |
 | Bone Rend | Arme | 16,3 | 3,3 | Hors profil | Hors profil |
+| Hellplague | Arme | 31,7 | 25,3 | Hors profil | Hors profil |
 
 - **Stone Buckle** donne en mêlée 3,6 points de résistance à la foudre, 1,5 de force, 1,3 de score d’attaque, 0,5 de défense améliorée et 0,1 d’endurance. L’infobulle contient +15 au score d’attaque et +8 d’endurance.
 - **Howltusk** conserve les sept effets reconnus. En mêlée, les +5 en dextérité donnent 3,3 points et les +80 % de défense améliorée donnent 1,6 point. La récupération de mana selon les dégâts subis ne gonfle pas la réserve de mana.
 - **Bone Rend** conserve les treize effets. Les 14 à 48 dégâts à deux mains donnent 31 en moyenne. Les +61 % de dégâts augmentés y sont déjà inclus. Les +32 au score d’attaque général comptent, les +50 contre les morts-vivants restent indiqués à part. Une capture limitée aux lignes bleues demande de préciser **Arme** et la plage physique pour obtenir la même note.
+- **Hellplague** conserve les six effets de la capture testée. Les dégâts physiques affichés de 7 à 35 donnent une moyenne de 21 et incluent déjà les +75 % de dégâts augmentés. La lecture distingue les +2 aux compétences de feu, les 25 à 75 dégâts de feu, les 28 à 56 dégâts de poison sur 6 secondes et les deux vols à 5 %. Le vol de mana reste visible hors barème. Les valeurs proviennent de la capture, même si d’autres exemplaires de cette épée ont des dégâts différents.
 
 ## Lecture et limites
 
@@ -79,7 +81,9 @@ La lecture d’image s’effectue localement dans le navigateur. Tesseract.js 5.
 
 Le navigateur cherche les lignes de bonus, les agrandit et redresse les photos légèrement inclinées ou tournées. Deux lectures à des tailles ou contrastes différents peuvent être départagées par une troisième. Le choix est indépendant du profil. L’en-tête est traité séparément pour empêcher les prérequis, la durabilité ou le texte autour de la capture d’ajouter des points. Sur les infobulles courtes, le cadrage se resserre si l’inventaire est trop lumineux. Si cette lecture échoue, l’application recherche aussi le type de l’objet dans le texte principal.
 
-**Agrandir la zone de lecture**, **Détails de lecture** et **Lignes à vérifier** aident à comparer les résultats à l’image. Pour la police classique, des contrôles de forme distinguent notamment les chiffres 3 et 8, 5 et 6. Plusieurs lectures peuvent faire la même erreur. Vérifier les chiffres, la classe et l’emplacement. Pour une plage de valeurs possibles sur une fiche de catalogue, entrer le jet exact.
+Quand il manque encore des lignes sur une petite infobulle, l’application masque les bords de l’inventaire et agrandit chaque ligne avec un facteur entier. Elle ne retient cette nouvelle lecture que si elle couvre les lignes détectées et si une seconde passe à un autre contraste confirme le texte normalisé. Les contrôles de forme aident à distinguer les chiffres 3 et 8, 5 et 6, y compris dans la plage physique d’une arme.
+
+**Agrandir la zone de lecture**, **Détails de lecture** et **Lignes à vérifier** aident à comparer les résultats à l’image. Plusieurs lectures peuvent faire la même erreur. Vérifier les chiffres, la classe et l’emplacement. Pour une plage de valeurs possibles sur une fiche de catalogue, entrer le jet exact.
 
 La majorité des catégories gardent la première valeur reconnue. Le calcul ne simule pas toutes les restrictions d’équipement, les synergies, les déclenchements de sorts, les effets conditionnels ou les malus. Les effets hors barème restent visibles lorsqu’ils sont reconnus. Un texte tronqué ou une formulation inconnue peut produire une note partielle.
 
@@ -96,10 +100,10 @@ npm run test:ui
 npm run test:ocr
 ```
 
-Le test d’interface est hors ligne. Il couvre la comparaison, les paliers, le changement de classe, les plafonds, l’effacement et la mise en page jusqu’à 320 pixels. Le test d’image nécessite Internet pour le moteur. Il lit Stone Buckle seul puis dans un cadre plus large, et des images générées avec les bonus de Howltusk et Bone Rend. L’original privé de la hache peut remplacer l’image générée.
+Le test d’interface est hors ligne. Il couvre la comparaison, les paliers, le changement de classe, les plafonds, l’effacement, les désaccords de lecture et la mise en page jusqu’à 320 pixels. Le test d’image nécessite Internet pour le moteur. Il lit Stone Buckle seul puis dans un cadre plus large, et des images générées avec les bonus de Howltusk, Bone Rend et Hellplague. Les captures originales de la hache et de l’épée peuvent être fournies localement, ensemble ou séparément.
 
 ```sh
-D2R_BONE_REND=/chemin/vers/bone-rend.png npm run test:ocr
+D2R_BONE_REND=/chemin/vers/bone-rend.png D2R_HELLPLAGUE=/chemin/vers/hellplague.png npm run test:ocr
 ```
 
 ### Rejouer les captures publiques

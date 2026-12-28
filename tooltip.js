@@ -325,7 +325,9 @@ function prepareHeading(pixels, lines, dense = false, retry = false, tight = fal
   if (!retry && !tight) openSlashedZeros(dst,rows,top,pitch);
   ctx.putImageData(dst,0,0);
   const out = document.createElement('canvas');
-  const scale = Math.min(5, (dense ? 56 : 64)/pitch);
+  const zoom = Math.min(5, (dense ? 56 : 64)/pitch);
+  // Keep the original pixel grid on the second pass over small digits.
+  const scale = retry && pitch < 18 ? Math.round(zoom) : zoom;
   out.width = Math.round(w*scale)+40;
   out.height = Math.round(h*scale)+40;
   const draw = out.getContext('2d');
@@ -443,7 +445,7 @@ function prepareTooltip(image, turn = 0) {
     }
   }
   const busy = Boolean(tilt || mixed) || background > area*0.02;
-  function renderCanvas(target, highContrast) {
+  function renderCanvas(target, highContrast, isolate = null) {
     const crop = document.createElement('canvas');
     crop.width = w;
     crop.height = h;
@@ -452,13 +454,19 @@ function prepareTooltip(image, turn = 0) {
     // Keep the blue channel's antialiasing. On bright backgrounds blank
     // the space around each line to exclude the inventory and hotkeys.
     for (let y=0; y<h; y++) {
-      const row = highContrast && lines.find(line => Math.abs(y+top-line.cy) < pitch*0.47);
+      const row = highContrast && lines.find(line => isolate ?
+        y+top >= line.top-2 && y+top < line.bottom+2 : Math.abs(y+top-line.cy) < pitch*0.47);
       for (let x=0; x<w; x++) {
         const pos = ((y+top)*width+x+left)*4;
         const blue = mixed ? Math.max(pixels.data[pos],pixels.data[pos+1],pixels.data[pos+2]) :
           pixels.data[pos+2];
         let value = (blue-20)*1.24;
-        if (highContrast) {
+        if (isolate) {
+          // Short lines over the inventory can pick up grid edges as extra
+          // digits. Follow each line's ink bounds and retain faint strokes.
+          value = row && x+left >= row.left-2 && x+left < row.right+2 ?
+            (blue-isolate.floor)*isolate.gain : 0;
+        } else if (highContrast) {
           const onLine = row && x+left >= row.left-0.23*pitch && x+left < row.right+0.23*pitch;
           value = onLine ? (blue-100)*1.65 : 0;
         }
@@ -470,7 +478,8 @@ function prepareTooltip(image, turn = 0) {
     if (!highContrast) openSlashedZeros(patch,lines,top,pitch);
     write.putImageData(patch,0,0);
     const out = document.createElement('canvas');
-    const s = Math.min(6,target/pitch);
+    const zoom = Math.min(6,target/pitch);
+    const s = isolate ? Math.round(zoom) : zoom;
     out.width = Math.round(w*s)+2*margin;
     out.height = Math.round(h*s)+2*margin;
     const draw = out.getContext('2d');
@@ -482,11 +491,17 @@ function prepareTooltip(image, turn = 0) {
   }
 
   const small = pitch < 18;
+  const canIsolate = small && !mixed && !tilt && lines.length > 1;
+  function isolated(retry) {
+    return retry ? renderCanvas(48,true,{floor:85,gain:255/135}) :
+      renderCanvas(64,true,{floor:80,gain:2});
+  }
   return {
     heading:retry => prepareHeading(pixels,lines,false,retry),
     canvas:renderCanvas(small ? 48 : 54, Boolean(tilt)),
     comparison:renderCanvas(small || busy ? 54 : 48, busy && !tilt),
     tieBreak:() => renderCanvas(46, false),
+    isolated:canIsolate ? isolated : null,
     lines, adaptive:true
   };
 }
@@ -648,6 +663,13 @@ function readLegacyDigits(text, line, canvas, tooltip) {
     }
   }
   return chars.join('');
+}
+
+// The small-font fallback preserves whole pixels. Verify ambiguous digits
+// against their own glyph, including those in the physical damage header.
+function readIsolatedText(data, canvas, checks) {
+  if (!data.lines?.length) return data.text.trim();
+  return data.lines.map(line => readLegacyDigits(line.text.trim(),line,canvas,checks)).join('\n');
 }
 
 // OCR sometimes returns both "0" and "O" for the very same printed
